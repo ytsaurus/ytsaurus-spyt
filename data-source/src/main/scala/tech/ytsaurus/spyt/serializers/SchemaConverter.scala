@@ -26,6 +26,7 @@ object SchemaConverter {
   object MetadataFields {
     val ORIGINAL_NAME = "original_name"
     val KEY_ID = "key_id"
+    val DESCENDING_KEY = "yt_descending_key"
     val BINARY_DECIMAL_KEY = "yt_binary_decimal_key"
     val TAG = "tag"
     val OPTIONAL = "optional"
@@ -185,6 +186,9 @@ object SchemaConverter {
       metadata.putString(MetadataFields.ORIGINAL_NAME, originalName)
       val isKey = fieldMap.containsKey("sort_order")
       metadata.putLong(MetadataFields.KEY_ID, if (isKey) index else -1)
+      if (isKey && fieldMap.get("sort_order").stringValue() == "descending") {
+        metadata.putBoolean(MetadataFields.DESCENDING_KEY, true)
+      }
       if (isKey && hasLogicalType(ytColumnType(fieldMap), YtLogicalType.Decimal, optionalAllowed = true)) {
         metadata.putBoolean(MetadataFields.BINARY_DECIMAL_KEY, true)
       }

@@ -4,7 +4,8 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
 import org.apache.spark.sql.connector.expressions.{FieldReference, LogicalExpressions, NamedReference, Transform}
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile, PartitioningAwareFileIndex}
-import org.apache.spark.sql.types.{ByteType, DataType, IntegerType, LongType, ShortType, StructField, StructType}
+import org.apache.spark.sql.types.{BooleanType, ByteType, DataType, IntegerType, LongType, ShortType}
+import org.apache.spark.sql.types.{StructField, StructType}
 import org.slf4j.LoggerFactory
 
 import tech.ytsaurus.core.cypress.Range
@@ -26,7 +27,7 @@ import java.util.{HashMap, Locale}
 import scala.jdk.CollectionConverters._
 
 final class YtHashBucketing private (
-  val transform: Transform,
+  val transform: Option[Transform],
   val numBuckets: Int,
   hashKey: String,
   path: YtHadoopPath,
@@ -45,6 +46,20 @@ final class YtHashBucketing private (
   // Without a transaction that pins the same snapshot for statistics and reads, concurrent table
   // changes can make cached bounds stale and cause matching rows to be skipped.
   private lazy val bounds = loadBounds(statisticsColumns)
+
+  def canPrune(filters: SegmentSet, config: FilterPushdownConfig): Boolean = {
+    val filteredKeys = keys.flatten.filter(filters.map.containsKey)
+    // Spark literals for UUIDs, unsigned types and hinted columns may not match YT read limits.
+    val safeTypes = Set[DataType](BooleanType, ByteType, ShortType, IntegerType, LongType)
+    config.enabled && path.toYPath.getRanges.isEmpty &&
+      !schema.fields.exists(_.metadata.contains(MetadataFields.DESCENDING_KEY)) &&
+      filteredKeys.nonEmpty && filteredKeys.forall { key =>
+        !hintedColumns.contains(key.toLowerCase(Locale.ROOT)) &&
+          YtHashBucketing.findField(schema, key).exists { field =>
+            safeTypes.contains(field.dataType) && !field.metadata.contains(MetadataFields.YT_LOGICAL_TYPE)
+          }
+      }
+  }
 
   def partitions(pushedFilters: SegmentSet, config: FilterPushdownConfig): Seq[FilePartition] = {
     val tablePath = path.toYPath
@@ -80,17 +95,20 @@ final class YtHashBucketing private (
       val files = readPath.map { ypath =>
         YtPartitionedFileDelegate(ypath, byteLength, emptyInternalRow, path)
       }.toArray[PartitionedFile]
-      new YtKeyedFilePartition(index, files, new GenericInternalRow(Array[Any](index.toLong)))
+      if (transform.isDefined) {
+        new YtKeyedFilePartition(index, files, new GenericInternalRow(Array[Any](index.toLong)))
+      } else {
+        FilePartition(index, files)
+      }
     }
   }
 }
 
 /**
  * Detects a static YT table read through YtBucketingCatalog whose first key column is a uint64 computed column
- * `farm_hash(column) % N` and splits its scan into N partitions keyed by the bucket number, each reading the key
- * range of one bucket, so Spark can report KeyGroupedPartitioning bucket(N, column). Anything else (a read by path,
- * dynamic or several tables, no modulo, a hash column not read as uint64, several or unread arguments, an argument
- * Spark cannot hash as YT did or with a schema hint, too many buckets) leaves the scan unbucketed.
+ * `farm_hash(column) % N` and splits its scan into N partitions, each reading one bucket range. Spark can report
+ * KeyGroupedPartitioning bucket(N, column) when the hash argument is read. Reads by path, dynamic or multiple tables,
+ * unsupported expressions or types, schema hints, and excessive bucket counts use the ordinary scan path.
  */
 object YtHashBucketing {
   private val log = LoggerFactory.getLogger(getClass)
@@ -154,9 +172,11 @@ object YtHashBucketing {
       buckets <- toOption(call.buckets()).map(_.intValue())
       arguments = call.arguments().asScala.toSeq
       if !arguments.contains(hashColumn)
-      argumentFields = arguments.flatMap(argument => findField(readDataSchema, argument))
+      argumentFields = arguments.flatMap(argument =>
+        findField(readDataSchema, argument).orElse(findField(fullDataSchema, argument)))
       if argumentFields.length == arguments.length
-    } yield BucketColumns(hashField, argumentFields, buckets)
+      argumentsRead = arguments.forall(argument => findField(readDataSchema, argument).isDefined)
+    } yield BucketColumns(hashField, argumentFields, buckets, argumentsRead)
   }
 
   private def unbucketableArgument(field: StructField, hintedColumns: Set[String]): Option[String] = {
@@ -209,8 +229,10 @@ object YtHashBucketing {
         None
       case None =>
         log.debug(s"$hashColumn splits the scan into ${columns.buckets} bucketed partitions")
-        val argument = FieldReference.column(columns.arguments.head.name)
-        val transform = LogicalExpressions.bucket(columns.buckets, Array[NamedReference](argument))
+        val transform = if (columns.argumentsRead) {
+          val argument = FieldReference.column(columns.arguments.head.name)
+          Some(LogicalExpressions.bucket(columns.buckets, Array[NamedReference](argument)))
+        } else None
         Some(new YtHashBucketing(transform, columns.buckets, MetadataFields.getOriginalName(columns.hashField),
           path, sparkSession, schema, hintedColumns, names => loadBounds(path, names)))
     }
@@ -245,5 +267,6 @@ object YtHashBucketing {
       PivotKeysConverter.toRangeLimit(TuplePoint(Seq(point, PInfinity()))))
   }
 
-  private case class BucketColumns(hashField: StructField, arguments: Seq[StructField], buckets: Int)
+  private case class BucketColumns(hashField: StructField, arguments: Seq[StructField], buckets: Int,
+    argumentsRead: Boolean)
 }

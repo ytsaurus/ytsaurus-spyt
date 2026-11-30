@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import tech.ytsaurus.client.rows.{UnversionedRow, UnversionedValue}
 import tech.ytsaurus.core.common.Decimal.textToBinary
 import tech.ytsaurus.core.cypress.Range
-import tech.ytsaurus.core.tables.{ColumnValueType, TableSchema}
+import tech.ytsaurus.core.tables.{ColumnSortOrder, ColumnValueType, TableSchema}
 import tech.ytsaurus.spyt.YtReader
 import tech.ytsaurus.spyt.common.utils.{ExpressionTransformer, RealValue}
 import tech.ytsaurus.spyt.format.YPathUtils.RichRangeCriteria
@@ -23,6 +23,7 @@ import tech.ytsaurus.spyt.format.bucketing.HashBucketingTestUtils
 import tech.ytsaurus.spyt.format.conf.FilterPushdownConfig
 import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.Read
 import tech.ytsaurus.spyt.format.conf.SparkYtInternalConfiguration
+import tech.ytsaurus.spyt.serializers.SchemaConverter
 import tech.ytsaurus.spyt.test.{LocalSpark, TmpDir}
 import tech.ytsaurus.typeinfo.TiType
 
@@ -291,6 +292,143 @@ class YtHashBucketingTest extends AnyFlatSpec with Matchers with LocalSpark with
       val expected = keyRows.filter(row => Set(2L, 7L, 13L).contains(row._1))
       keyValueRows(df) should contain theSameElementsAs expected
       scanOutputRows(df) shouldBe expected.size.toLong
+    }
+  }
+
+  it should "prune each bucket by a runtime key filter without reading the hash argument" in {
+    val table = s"$tmpPath-bucketed-extra-key"
+    val columns = Seq(keyColumn -> int64Column, extraColumn -> int64Column)
+    val rows = keys.map { key =>
+      s"{$keyColumn=$key;$extraColumn=${key % 3L};$valueColumn=${key * valueFactor}}"
+    } ++ Seq(s"{$extraColumn=1;$valueColumn=9999}", s"{$keyColumn=42;$valueColumn=8888}")
+    writeHashedTable(table, expression, columns, rows, Seq(hashColumn, extraColumn))
+    val conf = bucketingConf ++ Map(
+      pushdownEnabledKey -> "true",
+      SQLConf.ADAPTIVE_EXECUTION_ENABLED.key -> "false",
+      "spark.sql.optimizer.dynamicPartitionPruning.enabled" -> "true")
+    withConfs(conf) {
+      val df = catalogTable(table).select(extraColumn, valueColumn)
+      val scan = ytScan(df)
+      scan.outputPartitioning() shouldBe an[UnknownPartitioning]
+      scan.filter(Array[Filter](EqualTo(extraColumn, 1L)))
+      scan.getPartitions should have length buckets
+      scan.getPartitions.foreach { partition =>
+        partition should not be a[YtKeyedFilePartition]
+        val range = onlyRange(partition)
+        range.lower.key.get(0).longValue() shouldBe partition.index.toLong
+        range.lower.key.get(1).longValue() shouldBe 1L
+        range.upper.key.get(1).longValue() shouldBe 1L
+      }
+      scan.filter(Array[Filter](EqualTo(extraColumn, 2L)))
+      scan.getPartitions.foreach { partition =>
+        onlyRange(partition).lower.key.get(1).longValue() shouldBe 2L
+      }
+      scan.filter(Array.empty[Filter])
+      val filtered = df.filter(col(extraColumn) === 1L)
+      ytScan(filtered).getPartitions should have length buckets
+      val result = filtered.collect().map(_.getAs[Long](valueColumn)).toSeq
+      result should contain theSameElementsAs (keys.filter(_ % 3L == 1L).map(_ * valueFactor) :+ 9999L)
+
+      val nullKey = df.filter(col(extraColumn).isNull)
+      ytScan(nullKey).getPartitions should have length buckets
+      nullKey.collect().map(_.getAs[Long](valueColumn)).toSeq shouldEqual Seq(8888L)
+
+      val dimension = spark.range(0L, 3L).selectExpr("id AS dim_key", "id % 3 AS dim_group")
+        .filter(col("dim_group") === 1L)
+      val joined = df.join(broadcast(dimension), df(extraColumn) === dimension("dim_key")).select(df(valueColumn))
+      joined.queryExecution.executedPlan.toString.toLowerCase(Locale.ROOT) should include("dynamicpruning")
+      joined.collect().map(_.getAs[Long](valueColumn)).toSeq should contain theSameElementsAs result
+      val joinScan = ytScan(joined)
+      joinScan.outputPartitioning() shouldBe an[UnknownPartitioning]
+      joinScan.getPartitions should have length buckets
+      joinScan.getPartitions.foreach { partition =>
+        onlyRange(partition).lower.key.get(1).longValue() shouldBe 1L
+      }
+    }
+    val extraHint = sessionOption(s"${extraColumn}_hint")
+    withConfs(bucketingConf ++ Map(pushdownEnabledKey -> "true", extraHint -> LongType.json)) {
+      val hinted = catalogTable(table).select(extraColumn, valueColumn).filter(col(extraColumn) === 1L)
+      ytScan(hinted).getPartitions should have length 1
+      hinted.collect().map(_.getAs[Long](valueColumn)).toSeq should contain theSameElementsAs
+        (keys.filter(_ % 3L == 1L).map(_ * valueFactor) :+ 9999L)
+    }
+  }
+
+  it should "avoid synthetic bucket ranges for descending table keys" in {
+    withConfs(bucketingConf ++ Map(pushdownEnabledKey -> "true")) {
+      val scan = ytScan(catalogTable(bucketedTable).select(extraColumn, valueColumn))
+      val ascending = TableSchema.builder().setUniqueKeys(false)
+        .addKeyExpression(hashColumn, ColumnValueType.UINT64, expression)
+        .addKey(keyColumn, int64Column)
+        .addKey(extraColumn, int64Column)
+        .addValue(valueColumn, ColumnValueType.INT64)
+        .build()
+      val builder = TableSchema.builder().setUniqueKeys(false)
+      ascending.getColumns.asScala.foreach { column =>
+        builder.add(if (column.getName == keyColumn) {
+          column.toBuilder.setSortOrder(ColumnSortOrder.DESCENDING).build()
+        } else column)
+      }
+      val schema = SchemaConverter.sparkSchema(builder.build().toYTree, None, parsingTypeV3 = true,
+        ysonAsVariant = false)
+      val bucketing = YtHashBucketing.tryBuild(
+        scan.sparkSession, scan.fileIndex, schema, scan.readDataSchema, scan.readPartitionSchema,
+        scan.options.asScala.toMap, (_, _) => Map.empty).get
+      val filters = ExpressionTransformer.filtersToSegmentSet(Seq(EqualTo(extraColumn, 1L)))
+      bucketing.canPrune(filters, FilterPushdownConfig(scan.sparkSession)) shouldBe false
+    }
+  }
+
+  it should "preserve matching UUID rows when the hash argument is not read" in {
+    val table = s"$tmpPath-bucketed-uuid-second-key"
+    val uuidColumn = "uuid_key"
+    val uuidKeys = 1 to 4
+    def uuidLiteral(key: Int): String = (0 until 16).map(offset => f"\\x${(key * 16 + offset) & 0xff}%02x").mkString
+    val rows = uuidKeys.map { key =>
+      s"""{$keyColumn=$key;$uuidColumn="${uuidLiteral(key)}";$valueColumn=$key}"""
+    }
+    writeHashedTable(table, expression, Seq(keyColumn -> int64Column, uuidColumn -> TiType.uuid()), rows,
+      Seq(hashColumn, uuidColumn))
+
+    val (target, expected) = withConfs(bucketingConf ++ Map(pushdownEnabledKey -> "false")) {
+      val source = catalogTable(table).select(uuidColumn, valueColumn)
+      val target = source.collect().find(_.getAs[Long](valueColumn) == 2L).get.getAs[String](uuidColumn)
+      val expected = source.filter(col(uuidColumn) === target).collect().toSeq
+      expected should have length 1
+      (target, expected)
+    }
+    withConfs(bucketingConf ++ Map(pushdownEnabledKey -> "true")) {
+      val actual = catalogTable(table).select(uuidColumn, valueColumn).filter(col(uuidColumn) === target)
+      actual.collect().toSeq should contain theSameElementsAs expected
+    }
+  }
+
+  it should "preserve matching string keys when the hash argument is not read" in {
+    val table = s"$tmpPath-bucketed-string-second-key"
+    val textColumn = "text_key"
+    val values = Seq("\ue000", "\ud800\udc00")
+    val rows = values.zipWithIndex.map { case (value, index) =>
+      s"""{$keyColumn=$index;$textColumn="$value";$valueColumn=$index}"""
+    }
+    writeHashedTable(table, expression, Seq(keyColumn -> int64Column, textColumn -> stringColumn), rows,
+      Seq(hashColumn, textColumn))
+    withConfs(bucketingConf ++ Map(pushdownEnabledKey -> "true")) {
+      val df = catalogTable(table).select(textColumn, valueColumn).filter(col(textColumn).isin(values: _*))
+      ytScan(df).getPartitions should have length 1
+      df.collect().map(_.getAs[String](textColumn)).toSeq should contain theSameElementsAs values
+    }
+  }
+
+  it should "preserve matching unsigned keys when the hash argument is not read" in {
+    val table = s"$tmpPath-bucketed-unsigned-second-key"
+    val unsignedColumn = "unsigned_key"
+    val rows = keys.map { key => s"{$keyColumn=$key;$unsignedColumn=${key}u;$valueColumn=$key}" }
+    writeHashedTable(table, expression, Seq(keyColumn -> int64Column, unsignedColumn -> TiType.uint32()), rows,
+      Seq(hashColumn, unsignedColumn))
+    withConfs(bucketingConf ++ Map(pushdownEnabledKey -> "true")) {
+      val df = catalogTable(table).select(unsignedColumn, valueColumn).filter(col(unsignedColumn) === 2L)
+      df.collect().map(_.getAs[Long](valueColumn)).toSeq shouldEqual Seq(2L)
+      ytScan(df).getPartitions should have length 1
     }
   }
 

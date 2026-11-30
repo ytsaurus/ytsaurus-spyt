@@ -115,7 +115,7 @@ case class YtScan(
   }
 
   def supportsKeyPartitioning: Boolean = {
-    keyPartitionsHint.isDefined || hashBucketing.isDefined
+    keyPartitionsHint.isDefined || hashBucketing.exists(_.transform.isDefined)
   }
 
   override def isSplitable(path: Path): Boolean = true
@@ -191,7 +191,9 @@ case class YtScan(
 
   override protected def partitions: Seq[FilePartition] = {
     cachedPartitions.getOrElse {
-      val computed = keyPartitionsHint.orElse(hashBucketing.map { bucketing =>
+      val computed = keyPartitionsHint.orElse(hashBucketing.filter { bucketing =>
+        bucketing.transform.isDefined || bucketing.canPrune(effectiveFilterSegments, filterPushdownConf)
+      }.map { bucketing =>
         bucketing.partitions(effectiveFilterSegments, filterPushdownConf)
       }).getOrElse {
         val splitFiles = preparePartitioning()
@@ -256,9 +258,9 @@ case class YtScan(
   // Any other scan reports UnknownPartitioning: Spark drops it in V2ScanPartitioningAndOrdering and never reads
   // its partition count, so computing the partitions here would only cost an extra partition_tables call.
   override def outputPartitioning(): Partitioning = {
-    hashBucketing match {
-      case Some(bucketing) =>
-        new KeyGroupedPartitioning(Array(bucketing.transform), bucketing.numBuckets)
+    hashBucketing.flatMap(bucketing => bucketing.transform.map(_ -> bucketing.numBuckets)) match {
+      case Some((transform, numBuckets)) =>
+        new KeyGroupedPartitioning(Array(transform), numBuckets)
       case None =>
         new UnknownPartitioning(0)
     }

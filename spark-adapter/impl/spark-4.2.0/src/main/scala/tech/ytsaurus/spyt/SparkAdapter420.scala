@@ -3,10 +3,13 @@ package tech.ytsaurus.spyt
 import org.apache.spark.{Partitioner, ShuffleDependency}
 import org.apache.spark.rdd.RDD
 import org.apache.spark.serializer.Serializer
-import org.apache.spark.sql.AdapterSupport420
+import org.apache.spark.sql.{AdapterSupport420, SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.{FunctionIdentifier, TableIdentifier}
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTable, CatalogTableType}
 import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.optimizer.MergeSubplans
+import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
+import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.connector.expressions.filter.Predicate
 import org.apache.spark.sql.connector.read.{InputPartition, Scan, ScanBuilder}
 import org.apache.spark.sql.execution.datasources.v2.{DataSourceRDDPartition, DataSourceV2ScanRelation, PushDownUtils}
@@ -18,6 +21,13 @@ import java.net.URI
 import scala.reflect.ClassTag
 
 trait SparkAdapter420 extends SparkAdapter {
+
+  override def injectEarlyAggregateReuse(
+    extensions: SparkSessionExtensions,
+    createRule: (SparkSession, Rule[LogicalPlan]) => Rule[LogicalPlan]): Unit = {
+    extensions.injectPlanNormalizationRule(session => createRule(session, MergeSubplans))
+  }
+
   override def pushFilters(
     scanBuilder: ScanBuilder, filters: Seq[Expression]): Either[Seq[Filter], Seq[Predicate]] = {
     PushDownUtils.pushFilters(scanBuilder, filters, None)._1

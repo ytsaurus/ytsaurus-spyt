@@ -8,12 +8,14 @@ import org.apache.spark.rdd.RDD
 import org.apache.spark.resource.ResourceProfile
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.sql.{AdapterSupport330, AnalysisException, Column, DataFrame, Dataset, Row, SQLContext, SQLImplicits, SparkSession}
+import org.apache.spark.sql.SparkSessionExtensions
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTable, CatalogTableType}
 import org.apache.spark.sql.catalyst.encoders.{ExpressionEncoder, RowEncoder}
 import org.apache.spark.sql.catalyst.expressions.objects.StaticInvoke
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Cast, Expression}
 import org.apache.spark.sql.catalyst.parser.ParserInterface
 import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, LogicalPlan}
+import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.util.{ArrayData, MapData}
 import org.apache.spark.sql.catalyst.{FunctionIdentifier, InternalRow, TableIdentifier}
 import org.apache.spark.sql.connector.catalog.Table
@@ -41,6 +43,10 @@ import java.net.URI
 import scala.reflect.ClassTag
 
 trait SparkAdapter330 extends SparkAdapter {
+
+  override def injectEarlyAggregateReuse(
+    extensions: SparkSessionExtensions,
+    createRule: (SparkSession, Rule[LogicalPlan]) => Rule[LogicalPlan]): Unit = () // Available from Spark 4.2.
 
   override def createYtColumnarFunctionParser(
     delegate: ParserInterface,

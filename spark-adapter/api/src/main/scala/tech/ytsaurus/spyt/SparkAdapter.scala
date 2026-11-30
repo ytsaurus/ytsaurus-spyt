@@ -8,12 +8,14 @@ import org.apache.spark.rdd.RDD
 import org.apache.spark.resource.ResourceProfile
 import org.apache.spark.serializer.Serializer
 import org.apache.spark.sql.{AnalysisException, Column, DataFrame, Dataset, Row, SQLContext, SQLImplicits, SparkSession}
+import org.apache.spark.sql.SparkSessionExtensions
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTable, CatalogTableType}
 import org.apache.spark.sql.catalyst.encoders.ExpressionEncoder
 import org.apache.spark.sql.catalyst.expressions.{Attribute, AttributeReference, Cast, Expression}
 import org.apache.spark.sql.catalyst.parser.ParserInterface
 import org.apache.spark.sql.catalyst.parser.SqlBaseParser.PrimitiveDataTypeContext
 import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, LogicalPlan}
+import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.util.{ArrayData, MapData}
 import org.apache.spark.sql.catalyst.{FunctionIdentifier, InternalRow, TableIdentifier}
 import org.apache.spark.sql.connector.catalog.Table
@@ -41,6 +43,11 @@ import java.util.ServiceLoader
 import scala.reflect.ClassTag
 
 trait SparkAdapter {
+
+  def injectEarlyAggregateReuse(
+    extensions: SparkSessionExtensions,
+    createRule: (SparkSession, Rule[LogicalPlan]) => Rule[LogicalPlan]): Unit
+
   def pushFilters(scanBuilder: ScanBuilder, filters: Seq[Expression]): Either[Seq[Filter], Seq[Predicate]]
   def getInputPartition(dsrddPartition: DataSourceRDDPartition): InputPartition
 

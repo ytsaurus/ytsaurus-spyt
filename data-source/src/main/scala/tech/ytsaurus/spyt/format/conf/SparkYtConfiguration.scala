@@ -57,6 +57,10 @@ object SparkYtConfiguration {
     case object YtDistributedReadingEnabled
       extends ConfigEntry[Boolean](s"$prefix.ytDistributedReading.enabled", Some(true))
 
+    /** Merge compatible YT aggregates before scan pushdown on Spark 4.2 or later. */
+    case object EarlyAggregateReuseEnabled
+      extends ConfigEntry[Boolean](s"$prefix.earlyAggregateReuse.enabled", Some(false))
+
     case object CountOptimizationEnabled
       extends ConfigEntry[Boolean](s"$prefix.countOptimization.enabled", Some(true))
 

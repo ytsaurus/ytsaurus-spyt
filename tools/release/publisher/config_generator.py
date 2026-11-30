@@ -145,23 +145,13 @@ def prepare_global_config(os_release: bool) -> Dict[str, Any]:
     global_config = copy.deepcopy(GLOBAL_CONFIG)
     proxy = os.environ.get("YT_PROXY", "os")
     global_config['spark_conf'] = get_spark_conf(proxy)
-    # COMPAT(alex-shishkin): Remove when nobody will use SPYT < 1.77.0
-    global_config['latest_spyt_version'] = "1.76.1"
-    global_config['latest_spark_cluster_version'] = "1.75.4"
+    global_config['python_cluster_paths'] = {
+        version: f"/usr/bin/python{version}" if os_release else f"/opt/python{version}/bin/python{version}"
+        for version in ("3.11", "3.12", "3.13")
+    }
     if not os_release:
-        python_cluster_paths = {
-            "3.11": "/opt/python3.11/bin/python3.11",
-            "3.12": "/opt/python3.12/bin/python3.12",
-            "3.13": "/opt/python3.13/bin/python3.13"
-        }
         global_config['default_cluster_java_home'] = '/opt/jdk17'
         global_config['environment']['SPARK_PREFER_IPV6'] = 'true'
-    else:
-        python_cluster_paths = {
-            "3.7": "/usr/bin/python3.7",
-            "3.8": "/usr/bin/python3.8"
-        }
-    global_config['python_cluster_paths'] = python_cluster_paths
     return global_config
 
 

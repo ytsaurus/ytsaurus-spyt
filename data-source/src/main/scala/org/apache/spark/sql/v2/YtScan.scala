@@ -5,12 +5,13 @@ import org.apache.hadoop.fs.Path
 import org.apache.spark.sql.catalyst.expressions.Expression
 import org.apache.spark.sql.catalyst.expressions.codegen.GenerateUnsafeProjection
 import org.apache.spark.sql.connector.expressions.{FieldReference, NamedReference}
+import org.apache.spark.sql.connector.read.colstats.ColumnStatistics
 import org.apache.spark.sql.connector.read.partitioning.{KeyGroupedPartitioning, Partitioning, UnknownPartitioning}
 import org.apache.spark.sql.connector.read.{PartitionReaderFactory, Statistics, SupportsReportPartitioning, SupportsRuntimeFiltering}
 import org.apache.spark.sql.execution.datasources.v2.FileScan
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionDirectory, PartitionedFile, PartitioningAwareFileIndex}
 import org.apache.spark.sql.sources.Filter
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{AtomicType, StructType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.v2.YtFilePartition.tryGetKeyPartitions
 import org.apache.spark.sql.SparkSession
@@ -61,6 +62,15 @@ case class YtScan(
   @transient private var runtimeFilterSegments: SegmentSet = SegmentSet()
 
   @transient private var cachedPartitions: Option[Seq[FilePartition]] = None
+
+  @transient private lazy val selectedPartitions = fileIndex.listFiles(partitionFilters, dataFilters)
+  @transient private lazy val selectedFiles = selectedPartitions.flatMap(SparkAdapter.instance.getPartitionFileStatuses)
+  @transient private lazy val selectedYtPaths: Option[Seq[YtHadoopPath]] = {
+    val paths = selectedFiles.map(file => YtHadoopPath.fromPath(file.getPath)).collect {
+      case path: YtHadoopPath => path
+    }
+    if (paths.size == selectedFiles.size) Some(paths) else None
+  }
 
   @transient private lazy val hashBucketing: Option[YtHashBucketing] = {
     if (keyPartitionsHint.isDefined) {
@@ -205,7 +215,6 @@ case class YtScan(
   }
 
   private def preparePartitioning(): Seq[PartitionedFile] = {
-    val selectedPartitions = fileIndex.listFiles(partitionFilters, dataFilters)
     val maxSplitBytes = YtFilePartition.maxSplitBytes(sparkSession, selectedPartitions, maybeReadParallelism)
     getSplitFiles(selectedPartitions, maxSplitBytes)
   }
@@ -266,21 +275,30 @@ case class YtScan(
     }
   }
 
-  override def estimateStatistics(): Statistics = new Statistics {
-    override val sizeInBytes: OptionalLong = OptionalLong.of(fileIndex.sizeInBytes)
+  @transient private lazy val ytColumnStatistics = {
+    val hints = SchemaConverter.hintedColumns(options.asScala.toMap)
+    val fields = readDataSchema.fields.filter { field =>
+      field.dataType.isInstanceOf[AtomicType] && field.metadata.contains(SchemaConverter.MetadataFields.ORIGINAL_NAME) &&
+        !hints.contains(field.name.toLowerCase(Locale.ROOT))
+    }
+    YtScanColumnStatistics.load(sparkSession, selectedYtPaths.getOrElse(Seq.empty), fields.toIndexedSeq)
+  }
 
-    override val numRows: OptionalLong = {
-      val rowCounts = fileIndex.allFiles().map { status =>
-        YtHadoopPath.fromPath(status.getPath) match {
-          case yp: YtHadoopPath => Some(yp.meta.rowCount)
-          case _ => None
-        }
-      }
-      if (rowCounts.forall(_.isDefined)) {
-        OptionalLong.of(rowCounts.map(_.get).sum)
+  override def estimateStatistics(): Statistics = new Statistics {
+    override def columnStats(): java.util.Map[NamedReference, ColumnStatistics] = {
+      val conf = sparkSession.sessionState.conf
+      if (conf.cboEnabled || conf.planStatsEnabled) {
+        ytColumnStatistics
       } else {
-        OptionalLong.empty()
+        java.util.Collections.emptyMap()
       }
+    }
+
+    override val sizeInBytes: OptionalLong = OptionalLong.of(selectedFiles.iterator.map(_.getLen).sum)
+
+    override val numRows: OptionalLong = selectedYtPaths match {
+      case Some(paths) => OptionalLong.of(paths.iterator.map(_.meta.rowCount).sum)
+      case None => OptionalLong.empty()
     }
   }
 }

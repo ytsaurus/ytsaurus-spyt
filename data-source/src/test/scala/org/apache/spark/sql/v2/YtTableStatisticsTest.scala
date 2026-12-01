@@ -1,6 +1,7 @@
 package org.apache.spark.sql.v2
 
 import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode
+import org.apache.spark.sql.connector.expressions.FieldReference
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.internal.SQLConf.{CODEGEN_FACTORY_MODE, WHOLESTAGE_CODEGEN_ENABLED}
 import org.apache.spark.sql.v2.Utils.getStatistics
@@ -46,6 +47,43 @@ class YtTableStatisticsTest extends AnyFlatSpec with Matchers with LocalSpark wi
     val statistics = getStatistics(spark.read.yt(tmpPath))
     statistics.numRows().getAsLong shouldBe 221
     statistics.sizeInBytes().getAsLong shouldBe size
+  }
+
+  it should "merge column statistics across the partitions selected for a scan" in {
+    whenSparkVersionAtLeast("3.4.0") {
+      withConfs(conf) {
+        val partitions = Seq(1 -> Seq(Some(1L), Some(2L)), 2 -> Seq(Some(2L), Some(3L), None))
+        for ((p, values) <- partitions) {
+          val dir = s"$tmpPath/p=$p"
+          YtWrapper.createDir(dir)
+          values.toDF("v").coalesce(1).write
+            .option("table_writer", "{enable_large_columnar_statistics=%true}").yt(s"$dir/data")
+        }
+
+        val data = spark.read.option("recursiveFileLookup", "false").yt(tmpPath)
+        val plan = data.select("v").queryExecution.optimizedPlan
+        plan.stats.rowCount shouldBe Some(BigInt(5))
+        val allValues = plan.stats.attributeStats(plan.output.head)
+        allValues.min shouldBe Some(1L)
+        allValues.max shouldBe Some(3L)
+        allValues.nullCount shouldBe Some(BigInt(1))
+        allValues.distinctCount shouldBe Some(BigInt(3))
+
+        val selected = getStatistics(data.where("p = 1").select("v"))
+        selected.numRows().getAsLong shouldBe 2L
+        selected.sizeInBytes().getAsLong shouldBe YtWrapper.fileSize(s"$tmpPath/p=1/data", None)
+        val column = selected.columnStats().get(FieldReference.column("v"))
+        column.min().get() shouldBe 1L
+        column.max().get() shouldBe 2L
+        column.nullCount().getAsLong shouldBe 0L
+        column.distinctCount().getAsLong shouldBe 2L
+
+        val empty = getStatistics(data.where("p = 3").select("v"))
+        empty.numRows().getAsLong shouldBe 0L
+        empty.sizeInBytes().getAsLong shouldBe 0L
+        empty.columnStats().isEmpty shouldBe true
+      }
+    }
   }
 
   private def findAllScans(query: DataFrame): Seq[YtScan] = {

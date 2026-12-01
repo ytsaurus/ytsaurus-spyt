@@ -6,12 +6,14 @@ import org.apache.spark.serializer.Serializer
 import org.apache.spark.sql.{AdapterSupport420, SparkSession, SparkSessionExtensions}
 import org.apache.spark.sql.catalyst.{FunctionIdentifier, TableIdentifier}
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTable, CatalogTableType}
-import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.expressions.{Attribute, DynamicPruningExpression, Expression, NamedExpression}
 import org.apache.spark.sql.catalyst.optimizer.MergeSubplans
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.connector.expressions.filter.Predicate
 import org.apache.spark.sql.connector.read.{InputPartition, Scan, ScanBuilder}
+import org.apache.spark.sql.execution.{InSubqueryExec, SparkPlan, SubqueryBroadcastExec}
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.datasources.v2.{DataSourceRDDPartition, DataSourceV2ScanRelation, PushDownUtils}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.sources.Filter
@@ -26,6 +28,17 @@ trait SparkAdapter420 extends SparkAdapter {
     extensions: SparkSessionExtensions,
     createRule: (SparkSession, Rule[LogicalPlan]) => Rule[LogicalPlan]): Unit = {
     extensions.injectPlanNormalizationRule(session => createRule(session, MergeSubplans))
+  }
+
+  override def broadcastRangeFilter(
+    name: String,
+    buildKey: Attribute,
+    stage: SparkPlan): (BatchScanExec, Scan, Attribute) => BatchScanExec = {
+    lazy val keys = SubqueryBroadcastExec(name, Seq(0), Seq(buildKey), stage)
+    (batch, scan, probeKey) => {
+      val lookup = InSubqueryExec(probeKey, keys, NamedExpression.newExprId, isDynamicPruning = true)
+      batch.copy(scan = scan, runtimeFilters = Seq(DynamicPruningExpression(lookup)))
+    }
   }
 
   override def pushFilters(

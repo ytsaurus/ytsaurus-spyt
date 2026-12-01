@@ -4,9 +4,10 @@ import org.apache.spark.sql.yt.{ReadTransactionStrategy, SecurityTagsRule, Write
 import org.apache.spark.sql.{SparkSessionExtensions, SparkSessionExtensionsProvider}
 import org.slf4j.LoggerFactory
 
-import tech.ytsaurus.spyt.SparkAdapter
+import tech.ytsaurus.spyt.{SparkAdapter, SparkVersionUtils}
 import tech.ytsaurus.spyt.format.columnar.{RegisterColumnarFunction, YtColumnarUdfRule}
 import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.ColumnarUdfEnabled
+import tech.ytsaurus.spyt.format.optimizer.YtBroadcastRangePruning
 import tech.ytsaurus.spyt.format.optimizer.{YtCostBasedBroadcastStrategy, YtEarlyAggregateReuse, YtSortedTableStrategy, YtSourceStrategy}
 
 class YtSparkExtensions extends SparkSessionExtensionsProvider {
@@ -15,6 +16,9 @@ class YtSparkExtensions extends SparkSessionExtensionsProvider {
 
   override def apply(extensions: SparkSessionExtensions): Unit = {
     log.info("Apply YtSparkExtensions")
+    if (SparkVersionUtils.greaterThanOrEqual("4.2.0")) {
+      extensions.injectQueryStageOptimizerRule(new YtBroadcastRangePruning(_))
+    }
     extensions.injectPlannerStrategy(YtSortedTableStrategy(_))
     extensions.injectPreCBORule(new ReadTransactionStrategy(_))
     extensions.injectPostHocResolutionRule(new SecurityTagsRule(_))

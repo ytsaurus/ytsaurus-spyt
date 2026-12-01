@@ -106,6 +106,9 @@ object SparkYtConfiguration {
 
       case object Enabled extends ConfigEntry[Boolean](s"$prefix.enabled", Some(false))
 
+      case object UnionBroadcastPruningEnabled
+        extends ConfigEntry[Boolean](s"$prefix.unionBroadcastPruning.enabled", Some(false))
+
       case object UnionEnabled extends ConfigEntry[Boolean](s"$prefix.union.enabled", Some(false))
 
       case object MergeAdjacentEnabled extends ConfigEntry[Boolean](s"$prefix.mergeAdjacent.enabled", Some(false))

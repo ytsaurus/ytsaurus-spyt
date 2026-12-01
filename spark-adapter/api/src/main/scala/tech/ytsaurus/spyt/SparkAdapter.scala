@@ -21,10 +21,11 @@ import org.apache.spark.sql.catalyst.{FunctionIdentifier, InternalRow, TableIden
 import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.streaming.{Offset, SparkDataStream}
 import org.apache.spark.sql.connector.read.{InputPartition, PartitionReaderFactory, Scan, ScanBuilder}
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.datasources.v2.{DataSourceRDDPartition, DataSourceV2Relation, DataSourceV2ScanRelation}
 import org.apache.spark.sql.execution.datasources.{HadoopFsRelation, PartitionDirectory, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
-import org.apache.spark.sql.execution.{FileSourceScanExec, FileSourceScanExecDelegate}
+import org.apache.spark.sql.execution.{FileSourceScanExec, FileSourceScanExecDelegate, SparkPlan}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{DataType, NumericType, StructType}
 import org.apache.spark.sql.v2.PartitionReaderFactoryAdapter
@@ -47,6 +48,11 @@ trait SparkAdapter {
   def injectEarlyAggregateReuse(
     extensions: SparkSessionExtensions,
     createRule: (SparkSession, Rule[LogicalPlan]) => Rule[LogicalPlan]): Unit
+
+  def broadcastRangeFilter(
+    name: String,
+    buildKey: Attribute,
+    stage: SparkPlan): (BatchScanExec, Scan, Attribute) => BatchScanExec
 
   def pushFilters(scanBuilder: ScanBuilder, filters: Seq[Expression]): Either[Seq[Filter], Seq[Predicate]]
   def getInputPartition(dsrddPartition: DataSourceRDDPartition): InputPartition

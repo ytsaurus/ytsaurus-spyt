@@ -22,11 +22,12 @@ import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.expressions.filter.Predicate
 import org.apache.spark.sql.connector.read.streaming.{Offset, SparkDataStream}
 import org.apache.spark.sql.connector.read.{InputPartition, PartitionReaderFactory, Scan, ScanBuilder}
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.datasources.v2.{DataSourceRDDPartition, DataSourceV2Relation, DataSourceV2ScanRelation, PushDownUtils}
 import org.apache.spark.sql.execution.datasources.{DataSource, HadoopFsRelation, PartitionDirectory, PartitionedFile}
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.execution.streaming.{FileStreamSink, SerializedOffset}
-import org.apache.spark.sql.execution.{FileSourceScanExec, FileSourceScanExecDelegate, ShuffleSupport}
+import org.apache.spark.sql.execution.{FileSourceScanExec, FileSourceScanExecDelegate, ShuffleSupport, SparkPlan}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.sources.Filter
 import org.apache.spark.sql.types.{DataType, NumericType, StructType}
@@ -47,6 +48,13 @@ trait SparkAdapter330 extends SparkAdapter {
   override def injectEarlyAggregateReuse(
     extensions: SparkSessionExtensions,
     createRule: (SparkSession, Rule[LogicalPlan]) => Rule[LogicalPlan]): Unit = () // Available from Spark 4.2.
+
+  override def broadcastRangeFilter(
+    name: String,
+    buildKey: Attribute,
+    stage: SparkPlan): (BatchScanExec, Scan, Attribute) => BatchScanExec = {
+    throw new UnsupportedOperationException("Broadcast range pruning requires Spark 4.2 or later")
+  }
 
   override def createYtColumnarFunctionParser(
     delegate: ParserInterface,

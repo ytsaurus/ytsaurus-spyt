@@ -1,0 +1,83 @@
+package tech.ytsaurus.spyt.format.optimizer
+
+import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute}
+import org.apache.spark.sql.catalyst.optimizer.BuildRight
+import org.apache.spark.sql.catalyst.plans.Inner
+import org.apache.spark.sql.catalyst.rules.Rule
+import org.apache.spark.sql.connector.read.Scan
+import org.apache.spark.sql.execution.{FilterExec, ProjectExec, SparkPlan, UnionExec}
+import org.apache.spark.sql.execution.adaptive.BroadcastQueryStageExec
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.execution.joins.BroadcastHashJoinExec
+import org.apache.spark.sql.types.LongType
+import org.apache.spark.sql.v2.YtScan
+
+import tech.ytsaurus.spyt.SparkAdapter
+import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.Read.KeyColumnsFilterPushdown
+import tech.ytsaurus.spyt.fs.YtHadoopPath
+import tech.ytsaurus.spyt.serializers.SchemaConverter
+import tech.ytsaurus.spyt.wrapper.config.SparkYtSparkSession
+
+class YtBroadcastRangePruning(session: SparkSession) extends Rule[SparkPlan] {
+
+  private type AddFilter = (BatchScanExec, Scan, Attribute) => BatchScanExec
+
+  override def apply(plan: SparkPlan): SparkPlan = {
+    if (!session.ytConf(KeyColumnsFilterPushdown.UnionBroadcastPruningEnabled) ||
+      !conf.dynamicPartitionPruningEnabled || !session.ytConf(KeyColumnsFilterPushdown.Enabled)) {
+      return plan
+    }
+    val maxRows = session.ytConf(KeyColumnsFilterPushdown.YtPathCountLimit)
+    plan.transformUp {
+      case join: BroadcastHashJoinExec if join.joinType == Inner =>
+        val buildRight = join.buildSide == BuildRight
+        val (probe, build, probeKeys, buildKeys) = if (buildRight) {
+          (join.left, join.right, join.leftKeys, join.rightKeys)
+        } else {
+          (join.right, join.left, join.rightKeys, join.leftKeys)
+        }
+        (probe, build, probeKeys, buildKeys) match {
+          case (union: UnionExec, stage: BroadcastQueryStageExec, Seq(key: Attribute), Seq(buildKey: Attribute))
+            if key.dataType == LongType && buildKey.dataType == LongType && stage.isMaterialized &&
+              stage.getRuntimeStatistics.rowCount.exists(n => n > 0 && n <= maxRows) =>
+            val index = union.output.indexWhere(_.exprId == key.exprId)
+            if (index < 0) join else {
+              val addFilter = SparkAdapter.instance.broadcastRangeFilter("YT union pruning", buildKey, stage)
+              val updated = union.mapChildren(child => pruneScan(child, child.output(index), addFilter))
+              if (buildRight) join.withNewChildren(Seq(updated, build)) else join.withNewChildren(Seq(build, updated))
+            }
+          case _ => join
+        }
+    }
+  }
+
+  private def pruneScan(plan: SparkPlan, key: Attribute, addFilter: AddFilter): SparkPlan = plan match {
+    case project: ProjectExec if project.projectList.forall(_.deterministic) =>
+      project.projectList.find(_.exprId == key.exprId).flatMap {
+        case attr: Attribute => Some(attr)
+        case Alias(attr: Attribute, _) => Some(attr)
+        case _ => None
+      }.map(attr => project.mapChildren(pruneScan(_, attr, addFilter))).getOrElse(project)
+    case filter: FilterExec if filter.condition.deterministic =>
+      filter.mapChildren(pruneScan(_, key, addFilter))
+    case batch: BatchScanExec if batch.runtimeFilters.isEmpty && batch.outputSet.contains(key) =>
+      batch.scan match {
+        case yt: YtScan if canPrune(yt, key) =>
+          // Each scan owns the mutable reader state populated by Spark's runtime filter.
+          addFilter(batch, yt.copy(), key)
+        case _ => batch
+      }
+    case _ => plan
+  }
+
+  private def canPrune(scan: YtScan, key: Attribute): Boolean = {
+    SchemaConverter.prefixKeys(scan.fullDataSchema).headOption.contains(key.name) &&
+      !scan.supportsKeyPartitioning && scan.fileIndex.allFiles().forall { file =>
+        YtHadoopPath.fromPath(file.getPath) match {
+          case path: YtHadoopPath => !path.meta.isDynamic
+          case _ => false
+        }
+      }
+  }
+}

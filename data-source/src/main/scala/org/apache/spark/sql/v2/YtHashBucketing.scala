@@ -130,7 +130,7 @@ object YtHashBucketing {
     } else {
       for {
         columns <- bucketColumns(fullDataSchema, readDataSchema)
-        path <- singleStaticTable(fileIndex)
+        path <- YtUtils.singleStaticTable(fileIndex)
         bucketing <- build(sparkSession, path, columns, fullDataSchema, SchemaConverter.hintedColumns(options), loadBounds)
       } yield bucketing
     }
@@ -193,17 +193,6 @@ object YtHashBucketing {
 
   private def findField(schema: StructType, column: String): Option[StructField] = {
     schema.fields.find(field => MetadataFields.getOriginalName(field) == column)
-  }
-
-  private def singleStaticTable(fileIndex: PartitioningAwareFileIndex): Option[YtHadoopPath] = {
-    fileIndex.allFiles() match {
-      case Seq(status) =>
-        YtHadoopPath.fromPath(status.getPath) match {
-          case path: YtHadoopPath if !path.meta.isDynamic => Some(path)
-          case _ => None
-        }
-      case _ => None
-    }
   }
 
   private def build(

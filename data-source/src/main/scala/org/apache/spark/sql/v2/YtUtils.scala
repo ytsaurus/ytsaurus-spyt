@@ -4,6 +4,9 @@ import org.apache.hadoop.fs.{FileStatus, FileSystem}
 import org.apache.spark.SparkException
 import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
+import org.apache.spark.sql.execution.datasources.PartitioningAwareFileIndex
+import org.apache.spark.sql.execution.datasources.v2.{DataSourceV2Relation, DataSourceV2ScanRelation}
 import org.apache.spark.sql.types.{MetadataBuilder, StructField, StructType}
 import org.apache.spark.util.SerializableConfiguration
 import org.slf4j.LoggerFactory
@@ -38,6 +41,26 @@ object YtUtils {
       .orElse(sparkSession.conf.getOption("spark.sql.yt.mergeSchema")).exists(_.toBoolean)
     val allSchemas = getFilesSchemas(sparkSession, parameters, files)
     mergeFileSchemas(allSchemas, enableMerge)
+  }
+
+  private[v2] def singleStaticTable(fileIndex: PartitioningAwareFileIndex): Option[YtHadoopPath] = {
+    fileIndex.allFiles() match {
+      case Seq(status) =>
+        YtHadoopPath.fromPath(status.getPath) match {
+          case path: YtHadoopPath if !path.meta.isDynamic => Some(path)
+          case _ => None
+        }
+      case _ => None
+    }
+  }
+
+  def staticTableRowCount(plan: LogicalPlan): Option[Long] = {
+    val table = plan match {
+      case scan: DataSourceV2ScanRelation => Some(scan.relation.table)
+      case relation: DataSourceV2Relation => Some(relation.table)
+      case _ => None
+    }
+    table.collect { case yt: YtTable => yt }.flatMap(yt => singleStaticTable(yt.fileIndex)).map(_.meta.rowCount)
   }
 
   private def getTablePath(fileStatus: FileStatus): YtHadoopPath = {

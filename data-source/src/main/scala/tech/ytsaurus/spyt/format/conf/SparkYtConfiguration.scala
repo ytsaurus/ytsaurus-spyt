@@ -66,6 +66,12 @@ object SparkYtConfiguration {
 
     case object PlanOptimizationEnabled extends ConfigEntry[Boolean](s"$prefix.planOptimization.enabled", Some(false))
 
+    /** Maximum estimated bytes for broadcasting a single BIGINT key. Zero disables the strategy. */
+    case object KeyOnlyBroadcastMaxBytes extends ConfigEntry[Long](s"$prefix.keyOnlyBroadcastMaxBytes", Some(0L))
+
+    /** Maximum estimated bytes for a filtered composite-key join build side. Zero disables the strategy. */
+    case object CompositeBroadcastMaxBytes extends ConfigEntry[Long](s"$prefix.compositeBroadcastMaxBytes", Some(0L))
+
     case object TypeV3 extends ConfigEntry[Boolean](s"$prefix.typeV3.enabled", Some(false), List(
       s"$prefix.parsingTypeV3.enabled"
     ))

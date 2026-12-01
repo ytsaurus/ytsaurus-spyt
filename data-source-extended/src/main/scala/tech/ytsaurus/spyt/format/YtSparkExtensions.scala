@@ -7,7 +7,7 @@ import org.slf4j.LoggerFactory
 import tech.ytsaurus.spyt.SparkAdapter
 import tech.ytsaurus.spyt.format.columnar.{RegisterColumnarFunction, YtColumnarUdfRule}
 import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.ColumnarUdfEnabled
-import tech.ytsaurus.spyt.format.optimizer.{YtEarlyAggregateReuse, YtSortedTableStrategy, YtSourceStrategy}
+import tech.ytsaurus.spyt.format.optimizer.{YtCostBasedBroadcastStrategy, YtEarlyAggregateReuse, YtSortedTableStrategy, YtSourceStrategy}
 
 class YtSparkExtensions extends SparkSessionExtensionsProvider {
 
@@ -20,6 +20,7 @@ class YtSparkExtensions extends SparkSessionExtensionsProvider {
     extensions.injectPostHocResolutionRule(new SecurityTagsRule(_))
     extensions.injectPostHocResolutionRule(new WriteTransactionRule(_))
     extensions.injectPlannerStrategy(_ => new YtSourceStrategy())
+    extensions.injectPlannerStrategy(new YtCostBasedBroadcastStrategy(_))
     SparkAdapter.instance.injectEarlyAggregateReuse(extensions, new YtEarlyAggregateReuse(_, _))
     extensions.injectColumnar(session => new YtColumnarUdfRule(session))
     extensions.injectParser { (session, parser) =>

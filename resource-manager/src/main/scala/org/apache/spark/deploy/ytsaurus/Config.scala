@@ -147,6 +147,12 @@ object Config {
     .booleanConf
     .createWithDefault(false)
 
+  val YTSAURUS_DOCKER_IMAGE = ConfigBuilder("spark.ytsaurus.docker.image")
+    .doc("Docker image for the YTsaurus driver and executor tasks")
+    .version("2.12.0")
+    .stringConf
+    .createOptional
+
   val YTSAURUS_PORTO_LAYER_PATHS = ConfigBuilder("spark.ytsaurus.porto.layer.paths")
     .version("2.1.0")
     .stringConf

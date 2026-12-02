@@ -175,7 +175,8 @@ def main(raw_args=None):
                         cluster_java_home=args.cluster_java_home,
                         enable_ytsaurus_shuffle=args.enable_ytsaurus_shuffle,
                         enable_spark_shuffle=args.enable_spark_shuffle,
-                        enable_yql_udf=args.enable_yql_udf
+                        enable_yql_udf=args.enable_yql_udf,
+                        docker_image=args.docker_image
                         )
 
 

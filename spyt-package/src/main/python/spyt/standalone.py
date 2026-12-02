@@ -4,6 +4,7 @@ import os
 import random
 import re
 import subprocess
+from typing import Optional
 
 from spyt.dependency_utils import require_yt_client
 
@@ -314,7 +315,8 @@ def start_history_server(operation_title=None, operation_alias=None, discovery_p
                          enable_preference_ipv6=None, client=None,
                          preemption_mode="normal", cluster_log_level="INFO", rpc_job_proxy=False,
                          rpc_job_proxy_thread_pool_size=4, tcp_proxy_range_start=30000,
-                         tcp_proxy_range_size=100, enable_stderr_table=False, cluster_java_home=None):
+                         tcp_proxy_range_size=100, enable_stderr_table=False, cluster_java_home=None,
+                         docker_image: Optional[str] = None):
     enablers = enablers or SpytEnablers()
 
     spark_discovery = SparkDiscovery(discovery_path=discovery_path)
@@ -337,7 +339,8 @@ def start_history_server(operation_title=None, operation_alias=None, discovery_p
     common_config = CommonComponentConfig(
         operation_title, operation_alias, pool, enable_tmpfs, network_project, enablers, preemption_mode,
         cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, False, tcp_proxy_range_start,
-        tcp_proxy_range_size, enable_stderr_table, "shs", spark_discovery, None, cluster_java_home
+        tcp_proxy_range_size, enable_stderr_table, "shs", spark_discovery, None, cluster_java_home,
+        docker_image=docker_image
     )
     hs_config = HistoryServerConfig(
         history_server_memory_limit, history_server_cpu_limit, history_server_memory_overhead, shs_location,
@@ -383,7 +386,8 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
                         rpc_job_proxy=False, rpc_job_proxy_thread_pool_size=4, tcp_proxy_range_start=30000,
                         tcp_proxy_range_size=100, enable_stderr_table=False, group_id=None,
                         worker_gpu_limit=0, cluster_java_home=None, enable_ytsaurus_shuffle=False,
-                        enable_spark_shuffle=True, enable_yql_udf=False):
+                        enable_spark_shuffle=True, enable_yql_udf=False,
+                        docker_image: Optional[str] = None):
     """Start Spark cluster
     :param operation_title: title for the underlying YT operation
     :param operation_alias: alias for the underlying YT operation
@@ -447,6 +451,7 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
     :param group_id: discovery group id
     :param worker_gpu_limit: number of gpu for each worker
     :param cluster_java_home: custom java home for cluster vanilla operation
+    :param docker_image: Docker image for the underlying YT tasks
     :param enable_yql_udf: add YQL UDF plugin files and Spark configuration defaults to cluster tasks
     :param enable_ytsaurus_shuffle: make YTsaurus shuffle service available in worker job proxies (per-app opt-in)
     :param enable_spark_shuffle: run the Spark external shuffle service on the cluster (enabled by default)
@@ -545,7 +550,8 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
         operation_title, operation_alias, pool, enable_tmpfs, network_project, enablers, preemption_mode,
         cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, enable_ytsaurus_shuffle,
         tcp_proxy_range_start, tcp_proxy_range_size, enable_stderr_table, "spark", spark_discovery, group_id,
-        cluster_java_home, tvm_secret, extra_file_paths=extra_file_paths
+        cluster_java_home, tvm_secret, extra_file_paths=extra_file_paths,
+        docker_image=docker_image
     )
     master_config = MasterConfig(master_memory_limit, master_port)
     worker_config = WorkerConfig(

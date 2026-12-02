@@ -14,12 +14,15 @@ def add_parser_group(parser, enabler_arg, disabler_arg, dest_arg, default_value)
 
 
 def add_default_launch_options(parser):
+    parser.add_argument("--docker-image",
+                        help="Docker image for the YTsaurus tasks. Set SPYT_DOCKER_AUTH for private registries.")
     parser.add_argument("--pool", required=False)
     parser.add_argument("--operation-alias", required=False)
     parser.add_argument("--operation-title", required=False)
     parser.add_argument("--network-project", required=False)
     parser.add_argument("--params", required=False, action=ParseStructuredArgument, dest="params",
-                        default=SparkDefaultArguments.get_params())
+                        default=SparkDefaultArguments.get_params(),
+                        help="Operation settings, including operation_spec.secure_vault.docker_auth")
     parser.add_argument("--spyt-version", required=False)
     parser.add_argument("--preemption_mode", required=False, default="normal")
     parser.add_argument("--cluster-log-level", required=False, default="INFO")

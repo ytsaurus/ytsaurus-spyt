@@ -49,13 +49,17 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                          fail_on_job_restart: bool = False, spyt_version: str = None,
                          spark_version: str = None, files: Optional[List[str]] = None,
                          jars: Optional[List[str]] = None, driver_memory_overhead: str = "1G",
-                         plugins: Optional[List[str]] = None, **kwargs):
+                         plugins: Optional[List[str]] = None, docker_image: Optional[str] = None,
+                         docker_auth: Optional[dict] = None, **kwargs):
     """Start a Connect server, defaulting to the installed SPYT and PySpark versions.
 
     files and jars accept YT paths (//...) or yt:/// URIs without commas for spark-submit.
     plugins lists SPYT plugin roots whose conf documents provide file_paths and spark_conf defaults.
     Plugin JVM options and classpaths extend explicit spark_conf settings; other explicit settings override defaults.
     Plugins are applied in the supplied order: later scalar defaults win and appended values retain that order.
+    docker_image sets the image for the Connect server and its executors, overriding
+    spark.ytsaurus.docker.image in spark_conf.
+    docker_auth supplies username and password through the YTsaurus secure vault.
     With the embedded RPC proxy enabled, driver_memory_overhead
     reserves an additional 1G by default in YT, without increasing the JVM heap.
     """
@@ -80,6 +84,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
         plugin_files.extend(plugin_conf.get("file_paths", []))
         plugin_spark_conf = merge_plugin_spark_conf(plugin_spark_conf, plugin_conf.get("spark_conf", {}))
     params.spark_conf = merge_plugin_spark_conf(params.spark_conf, plugin_spark_conf, params.spark_conf)
+    if docker_image is not None:
+        params.spark_conf["spark.ytsaurus.docker.image"] = docker_image
     extra_files = []
 
     if self_upload:
@@ -101,7 +107,7 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
 
     user = get_user_name(client=client)
     title = title or f"Spark connect driver for {user}"
-    settings_hash = _connect_server_settings_hash({
+    settings = {
         "enablers": vars(enablers),
         "extra_files": extra_files,
         "fail_on_job_restart": fail_on_job_restart,
@@ -120,7 +126,10 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
         "spyt_version": spyt_version,
         "title": title,
         "user": user,
-    })
+    }
+    if docker_image is not None:
+        settings["docker_image"] = docker_image
+    settings_hash = _connect_server_settings_hash(settings)
     if reuse_existing:
         operation = _find_existing_connect_server(client, user, title, settings_hash)
         if operation:
@@ -129,7 +138,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
     spec = build_spark_connect_server_spec(client, version_config, enablers, java_home,
                                            prefer_ipv6, pool, operation_alias, title, extra_files + plugin_files,
                                            params, settings_hash, fail_on_job_restart,
-                                           spark_version=spark_version, files=files, jars=jars)
+                                           spark_version=spark_version, files=files, jars=jars,
+                                           docker_image=docker_image, docker_auth=docker_auth)
     return run_operation(spec, sync=False, client=client)
 
 

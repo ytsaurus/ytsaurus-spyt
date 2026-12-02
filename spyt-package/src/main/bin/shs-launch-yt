@@ -47,7 +47,8 @@ def main(raw_args=None):
                          tcp_proxy_range_start=args.tcp_proxy_range_start,
                          tcp_proxy_range_size=args.tcp_proxy_range_size,
                          enable_stderr_table=args.enable_stderr_table,
-                         cluster_java_home=args.cluster_java_home)
+                         cluster_java_home=args.cluster_java_home,
+                         docker_image=args.docker_image)
 
 
 if __name__ == '__main__':

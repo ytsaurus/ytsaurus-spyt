@@ -9,6 +9,7 @@ from spyt.dependency_utils import require_yt_client
 
 require_yt_client()
 
+import yt.yson as yson  # noqa: E402
 from yt.wrapper import YtClient  # noqa: E402
 from yt.wrapper.common import update_inplace, update  # noqa: E402
 from yt.wrapper.http_helpers import get_token, get_user_name  # noqa: E402
@@ -80,6 +81,7 @@ class CommonComponentConfig():
     spark_home: str = None
     spyt_home: str = None
     extra_file_paths: List[str] = field(default_factory=list)
+    docker_image: Optional[str] = None
 
     def __post_init__(self):
         enable_squashfs = self.enablers and self.enablers.enable_squashfs
@@ -485,6 +487,7 @@ def build_spark_operation_spec(config: dict, client: YtClient,
         "memory_reserve_factor": 1.0,
         "enable_rpc_proxy_in_job_proxy": common_config.rpc_job_proxy,
     }
+    _put_if_not_none(common_task_spec, "docker_image", common_config.docker_image)
     if common_config.enable_tmpfs:
         common_task_spec["tmpfs_path"] = "tmpfs"
     if common_config.enablers.enable_mtn:
@@ -492,7 +495,14 @@ def build_spark_operation_spec(config: dict, client: YtClient,
     if common_config.group_id:
         common_task_spec['extra_environment'] = ['discovery_server_addresses']
 
-    secure_vault = {"YT_USER": user, "YT_TOKEN": get_token(client=client)}
+    secure_vault = update(
+        {"YT_USER": user, "YT_TOKEN": get_token(client=client)},
+        operation_spec.pop("secure_vault", None),
+    )
+    if common_config.docker_image is not None and "docker_auth" not in secure_vault:
+        docker_auth = os.environ.get("SPYT_DOCKER_AUTH")
+        if docker_auth is not None:
+            secure_vault["docker_auth"] = yson.loads(docker_auth.encode("utf-8"))
 
     entrypoint = config.get('entrypoint', '')
     if not isinstance(entrypoint, str):
@@ -521,7 +531,9 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
                                     params: CommonConnectParams, settings_hash: str, fail_on_job_restart: bool,
                                     spark_version: str = default_spark_version,
                                     files: Optional[List[str]] = None,
-                                    jars: Optional[List[str]] = None):
+                                    jars: Optional[List[str]] = None,
+                                    docker_image: Optional[str] = None,
+                                    docker_auth: Optional[dict] = None):
     rpc_job_proxy = parse_bool(params.spark_conf.get("spark.ytsaurus.rpc.job.proxy.enabled", "true"))
     memory_limit = parse_memory(params.driver_memory)
     if rpc_job_proxy:
@@ -566,6 +578,8 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
         "issue_temporary_token": True,
         "temporary_token_environment_variable_name": "YT_TOKEN",
     }
+    if docker_auth is not None:
+        operation_spec["secure_vault"] = {"docker_auth": docker_auth}
     if settings_hash:
         operation_spec.setdefault("annotations", {}).update({
             "settings_hash": settings_hash,
@@ -589,6 +603,7 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
         "memory_reserve_factor": 1.0,
     }
 
+    _put_if_not_none(task_spec, "docker_image", docker_image)
     if network_project:
         task_spec["network_project"] = network_project
 

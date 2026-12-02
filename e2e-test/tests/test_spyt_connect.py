@@ -84,6 +84,50 @@ def test_connect_server_spec_versions(
         assert "--spark-distributive spark.tgz" in driver["command"]
 
 
+@pytest.mark.parametrize("docker_image", [None, "registry.example.org/spark:custom"])
+def test_connect_server_spec_executor_docker_image(connect_server_spec_client, docker_image):
+    key = "spark.ytsaurus.docker.image"
+    executor_image = "registry.example.org/spark:executor"
+    spark_conf = {key: executor_image}
+    spec = start_connect_server(
+        connect_server_spec_client, docker_image=docker_image, spark_conf=spark_conf,
+    )
+
+    driver_task = spec["tasks"]["driver"]
+    assert driver_task.get("docker_image") == docker_image
+    command = shlex.split(driver_task["command"])
+    assert [arg for arg in command if arg.startswith(f"{key}=")] == [
+        f"{key}={docker_image or executor_image}",
+    ]
+    assert spark_conf == {key: executor_image}
+
+
+def test_connect_server_spec_docker_auth_in_secure_vault(connect_server_spec_client, monkeypatch):
+    docker_auth = {"username": "registry-user", "password": "registry-password"}
+    docker_image = "registry.example.org/spark:custom"
+
+    spec = start_connect_server(connect_server_spec_client, docker_image=docker_image, docker_auth=docker_auth)
+    public_spec = start_connect_server(connect_server_spec_client, docker_image=docker_image)
+    other_spec = start_connect_server(connect_server_spec_client, docker_image="registry.example.org/spark:other")
+
+    assert spec["secure_vault"] == {"docker_auth": docker_auth}
+    assert docker_auth["password"] not in spec["tasks"]["driver"]["command"]
+    settings_hash = spec["annotations"]["settings_hash"]
+    assert settings_hash == public_spec["annotations"]["settings_hash"]
+    assert settings_hash != other_spec["annotations"]["settings_hash"]
+
+    monkeypatch.setattr(spyt_connect, "Operation", lambda id, type, client: SimpleNamespace(id=id))
+    monkeypatch.setattr(connect_server_spec_client, "list_operations", lambda **kwargs: {
+        "operations": [{"id": "existing-operation", "type": "vanilla",
+                        "runtime_parameters": {"annotations": spec["annotations"]}}],
+    })
+    for credentials in (None, docker_auth, {**docker_auth, "password": "other-password"}):
+        operation = start_connect_server(
+            connect_server_spec_client, docker_image=docker_image, docker_auth=credentials, reuse_existing=True,
+        )
+        assert operation.id == "existing-operation"
+
+
 def test_connect_server_spec_rpc_proxy_memory_overhead_affects_reuse(connect_server_spec_client):
     default_spec = start_connect_server(connect_server_spec_client)
     explicit_spec = start_connect_server(

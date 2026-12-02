@@ -266,6 +266,32 @@ class YTsaurusOperationManagerSuite extends SparkFunSuite with BeforeAndAfterEac
     result.get("command").stringValue() shouldEqual expectedExecutorCommand
   }
 
+  test("Docker image is optional in driver and executor task specs") {
+    val conf = createBaseSparkConf()
+    val image = "registry.example.org/spark:custom"
+
+    def taskSpecs = {
+      val driver = opManagerStub.driverParams(conf, baseDriverArgs)
+      val executor = opManagerStub.executorParams(conf, "appId", testResourceProfile, 5)
+      Seq(driver, executor).map(_.taskSpec.prepare(YTree.builder(), null, null).build().asMap())
+    }
+
+    taskSpecs.foreach(_.containsKey("docker_image") shouldBe false)
+
+    conf.set("spark.ytsaurus.docker.image", image)
+    taskSpecs.foreach(_.get("docker_image") shouldBe YTree.stringNode(image))
+  }
+
+  test("Read Docker credentials for submission and inherit them from the driver secure vault") {
+    val auth = """{username="registry-user";password="registry-password"}"""
+    val expected = YTreeTextSerializer.deserialize(auth)
+    val vault = s"{YT_TOKEN=testToken;docker_auth=$auth}"
+
+    YTsaurusOperationManager.getDockerAuth(Map("SPYT_DOCKER_AUTH" -> auth)) shouldBe Some(expected)
+    YTsaurusOperationManager.getDockerAuth(Map("YT_SECURE_VAULT" -> vault)) shouldBe Some(expected)
+    YTsaurusOperationManager.getDockerAuth(Map("YT_SECURE_VAULT" -> "{YT_TOKEN=testToken}")) shouldBe None
+  }
+
   test("createSpec should work") {
     val conf = createBaseSparkConf()
 

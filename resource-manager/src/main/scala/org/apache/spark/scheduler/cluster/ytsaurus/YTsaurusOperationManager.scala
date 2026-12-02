@@ -132,6 +132,9 @@ private[spark] class YTsaurusOperationManager(
     val secureVault = additionalSpecParameters.getOrElseUpdate("secure_vault", YTree.mapBuilder().buildMap())
     val secureVaultMap = secureVault.mapNode().asMap()
     secureVaultMap.putIfAbsent("YT_TOKEN", YTree.stringNode(token))
+    if (conf.get(YTSAURUS_DOCKER_IMAGE).isDefined && !secureVaultMap.containsKey("docker_auth")) {
+      getDockerAuth(sys.env).foreach(secureVaultMap.put("docker_auth", _))
+    }
     opParams.secrets.foreach { case (key, value) =>
       secureVaultMap.put(key, YTree.stringNode(value))
     }
@@ -358,6 +361,10 @@ private[spark] class YTsaurusOperationManager(
       .key("enable_rpc_proxy_in_job_proxy").value(conf.get(YTSAURUS_RPC_JOB_PROXY_ENABLED))
       .key("enable_shuffle_service_in_job_proxy").value(conf.get(YTSAURUS_SHUFFLE_ENABLED))
 
+    conf.get(YTSAURUS_DOCKER_IMAGE).foreach { dockerImage =>
+      specBuilder.key("docker_image").value(dockerImage)
+    }
+
     conf.get(YTSAURUS_NETWORK_PROJECT).foreach { networkProject =>
       specBuilder.key("network_project").value(networkProject)
     }
@@ -367,6 +374,14 @@ private[spark] class YTsaurusOperationManager(
 }
 
 private[spark] object YTsaurusOperationManager extends Logging {
+
+  private[ytsaurus] def getDockerAuth(env: Map[String, String]): Option[YTreeNode] = {
+    env.get("SPYT_DOCKER_AUTH")
+      .map(value => YTreeTextSerializer.deserialize(value).mapNode(): YTreeNode)
+      .orElse(env.get("YT_SECURE_VAULT").flatMap { vault =>
+        Option(YTreeTextSerializer.deserialize(vault).mapNode().asMap().get("docker_auth"))
+      })
+  }
 
   def create(ytProxy: String, conf: SparkConf, networkName: Option[String], proxyRole: Option[String]): YTsaurusOperationManager = {
     logDebug("Entering YTsaurusOperationManager.create")

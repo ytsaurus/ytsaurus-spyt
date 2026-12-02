@@ -1,8 +1,11 @@
 import pytest
 
+import spyt.spec as spyt_spec
+
 from spyt.enabler import SpytEnablers
 from spyt.spec import (
-    CommonComponentConfig, CommonConnectParams, CommonSpecParams, WorkerConfig, WorkerResources,
+    CommonComponentConfig, CommonConnectParams, CommonSpecParams, HistoryServerConfig, MasterConfig,
+    WorkerConfig, WorkerResources,
     SparkDefaultArguments, build_worker_spec, build_spark_operation_spec, build_spark_connect_server_spec,
     _create_file_and_layer_paths,
 )
@@ -235,16 +238,75 @@ def test_spark_operation_spec_builder(yt_client):
     assert actual_operation_title == "_root"
 
 
+@pytest.fixture
+def mock_spec_cluster(monkeypatch):
+    monkeypatch.setattr(spyt_spec, "get_spark_distributive",
+                        lambda *args, **kwargs: ("spark.tgz", ["//home/spark/spark.tgz"]))
+    monkeypatch.setattr(spyt_spec, "get_user_name", lambda **kwargs: "user")
+    monkeypatch.setattr(spyt_spec, "get_token", lambda **kwargs: "token")
+    monkeypatch.setattr(spyt_spec, "call_get_proxy_address_url", lambda **kwargs: "proxy.example.org")
+    monkeypatch.setattr(spyt_spec, "get_scala_version", lambda: "2.13")
+
+
+def test_standalone_docker_auth_in_secure_vault(mock_spec_cluster):
+    docker_auth = {"username": "registry-user", "password": "registry-password"}
+    config_patch = {"operation_spec": {"secure_vault": {"docker_auth": docker_auth}}}
+    enablers = SpytEnablers(enable_profiling=False, enable_yt_metrics=False)
+    spec = _build_operation_spec(None, enablers=enablers, config_patch=config_patch)
+
+    assert spec["secure_vault"] == {"YT_USER": "user", "YT_TOKEN": "token", "docker_auth": docker_auth}
+    assert "docker_auth" not in spec["tasks"]["workers"]
+
+
+@pytest.mark.parametrize("docker_image", [None, "registry.example.org/spark:custom"])
+def test_standalone_task_specs_docker_image(mock_spec_cluster, monkeypatch, docker_image):
+    monkeypatch.setenv("SPYT_DOCKER_AUTH", '{username="registry-user";password="registry-password"}')
+    enablers = SpytEnablers(enable_profiling=False, enable_yt_metrics=False, enable_squashfs=False)
+    _, worker_config, common_config = _build_configs(enable_tmpfs=False, enablers=enablers)
+    common_config.docker_image = docker_image
+    builder = build_spark_operation_spec(
+        config=_init_config(), client=None, job_types=["master", "history", "worker", "driver"],
+        common_config=common_config, master_config=MasterConfig(),
+        worker_config=worker_config, hs_config=HistoryServerConfig(),
+    )
+
+    spec = builder.build()
+    if docker_image is None:
+        assert "docker_auth" not in spec["secure_vault"]
+    else:
+        assert spec["secure_vault"]["docker_auth"] == {
+            "username": "registry-user", "password": "registry-password",
+        }
+
+    tasks = spec["tasks"]
+    assert set(tasks) == {"master", "history", "workers", "drivers"}
+    for task in tasks.values():
+        if docker_image is None:
+            assert "docker_image" not in task
+        else:
+            assert task["docker_image"] == docker_image
+
+
 def _build_connect_server_spec(yt_client, pool=None, alias=None,
                                title="Spark connect driver test", spark_conf=None,
-                               fail_on_job_restart=False):
+                               fail_on_job_restart=False, docker_image=None):
     enablers = SpytEnablers(enable_profiling=False)
     params = CommonConnectParams(spark_conf=spark_conf or {})
     builder = build_spark_connect_server_spec(
         client=yt_client, config=_init_config(), enablers=enablers, java_home="/opt/jdk", prefer_ipv6=False,
         pool=pool, alias=alias, title=title, extra_files=[], params=params,
-        settings_hash=None, fail_on_job_restart=fail_on_job_restart)
+        settings_hash=None, fail_on_job_restart=fail_on_job_restart, docker_image=docker_image)
     return builder.build()
+
+
+@pytest.mark.parametrize("docker_image", [None, "registry.example.org/spark:custom"])
+def test_connect_server_task_spec_docker_image(mock_spec_cluster, docker_image):
+    task = _build_connect_server_spec(None, docker_image=docker_image)["tasks"]["driver"]
+
+    if docker_image is None:
+        assert "docker_image" not in task
+    else:
+        assert task["docker_image"] == docker_image
 
 
 @pytest.mark.parametrize("rpc_job_proxy_conf", [{},

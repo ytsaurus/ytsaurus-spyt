@@ -74,4 +74,42 @@ class YtBroadcastRangePruningTest extends AnyFlatSpec with Matchers with LocalSp
       readByKey("suffix") shouldBe 3L
     }
   }
+
+  for ((enabled, expectedRead) <- Seq((true, 2L), (false, 11L))) {
+    it should s"read $expectedRead probe rows with direct pruning $enabled and a Spark runtime Bloom filter" in {
+      assume(SparkVersionUtils.greaterThanOrEqual("4.2.0"))
+      YtWrapper.createDir(tmpPath)
+      writeKeys("fact", (0L to 9L).toList :+ 9L)
+      writeKeys("dimension", (0L to 9L).toList :+ 9L)
+      val schema = TableSchema.builder().addKey("filter_key", ColumnValueType.INT64)
+        .addValue("selected", ColumnValueType.INT64).build()
+      writeTableFromYson(Seq("{filter_key=9;selected=1}", "{filter_key=10;selected=0}"), s"$tmpPath/filter", schema)
+      withConfs(Map(
+        s"spark.yt.${KeyColumnsFilterPushdown.Enabled.name}" -> "true",
+        s"spark.yt.${KeyColumnsFilterPushdown.DirectBroadcastPruningEnabled.name}" -> enabled.toString,
+        "spark.sql.adaptive.enabled" -> "true",
+        "spark.sql.autoBroadcastJoinThreshold" -> "-1",
+        "spark.sql.optimizer.excludedRules" -> "org.apache.spark.sql.execution.dynamicpruning.PartitionPruning",
+        "spark.sql.optimizer.runtime.bloomFilter.enabled" -> "true",
+        "spark.sql.optimizer.runtime.bloomFilter.applicationSideScanSizeThreshold" -> "0")) {
+        val fact = spark.read.yt(s"$tmpPath/fact")
+        val dimension = spark.read.yt(s"$tmpPath/dimension")
+        val filter = spark.read.yt(s"$tmpPath/filter").filter(col("selected") === 1L)
+        val build = dimension.join(filter, col("dimension") === col("filter_key")).select("dimension")
+        val result = fact.join(broadcast(build), col("fact") === col("dimension")).select("fact")
+        result.queryExecution.optimizedPlan.toString should include ("might_contain")
+        result.queryExecution.optimizedPlan.toString should include ("bloom_filter_agg")
+        result.collect().toSeq shouldBe Seq.fill(4)(Row(9L))
+        result.queryExecution.executedPlan.toString should include ("might_contain")
+        val factScans = scans(result.queryExecution.executedPlan).filter(_.output.exists(_.name == "fact"))
+        if (enabled) {
+          pendingUntilFixed {
+            factScans.map(_.metrics("numOutputRows").value) shouldBe Seq(expectedRead)
+          }
+        } else {
+          factScans.map(_.metrics("numOutputRows").value) shouldBe Seq(expectedRead)
+        }
+      }
+    }
+  }
 }

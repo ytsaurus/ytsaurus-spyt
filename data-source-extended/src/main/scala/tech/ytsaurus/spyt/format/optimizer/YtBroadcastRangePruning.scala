@@ -1,7 +1,7 @@
 package tech.ytsaurus.spyt.format.optimizer
 
 import org.apache.spark.sql.SparkSession
-import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, BloomFilterMightContain}
 import org.apache.spark.sql.catalyst.optimizer.BuildRight
 import org.apache.spark.sql.catalyst.plans.Inner
 import org.apache.spark.sql.catalyst.rules.Rule
@@ -24,7 +24,9 @@ class YtBroadcastRangePruning(session: SparkSession) extends Rule[SparkPlan] {
   private type AddFilter = (BatchScanExec, Scan, Attribute) => BatchScanExec
 
   override def apply(plan: SparkPlan): SparkPlan = {
-    if (!session.ytConf(KeyColumnsFilterPushdown.UnionBroadcastPruningEnabled) ||
+    val unionEnabled = session.ytConf(KeyColumnsFilterPushdown.UnionBroadcastPruningEnabled)
+    val directEnabled = session.ytConf(KeyColumnsFilterPushdown.DirectBroadcastPruningEnabled)
+    if (!(unionEnabled || directEnabled) ||
       !conf.dynamicPartitionPruningEnabled || !session.ytConf(KeyColumnsFilterPushdown.Enabled)) {
       return plan
     }
@@ -37,19 +39,30 @@ class YtBroadcastRangePruning(session: SparkSession) extends Rule[SparkPlan] {
         } else {
           (join.right, join.left, join.rightKeys, join.leftKeys)
         }
-        (probe, build, probeKeys, buildKeys) match {
-          case (union: UnionExec, stage: BroadcastQueryStageExec, Seq(key: Attribute), Seq(buildKey: Attribute))
+        (build, probeKeys, buildKeys) match {
+          case (stage: BroadcastQueryStageExec, Seq(key: Attribute), Seq(buildKey: Attribute))
             if key.dataType == LongType && buildKey.dataType == LongType && stage.isMaterialized &&
               stage.getRuntimeStatistics.rowCount.exists(n => n > 0 && n <= maxRows) =>
-            val index = union.output.indexWhere(_.exprId == key.exprId)
-            if (index < 0) join else {
-              val addFilter = SparkAdapter.instance.broadcastRangeFilter("YT union pruning", buildKey, stage)
-              val updated = union.mapChildren(child => pruneScan(child, child.output(index), addFilter))
-              if (buildRight) join.withNewChildren(Seq(updated, build)) else join.withNewChildren(Seq(build, updated))
+            val updated = probe match {
+              case union: UnionExec if unionEnabled =>
+                val index = union.output.indexWhere(_.exprId == key.exprId)
+                if (index < 0) union else {
+                  val addFilter = SparkAdapter.instance.broadcastRangeFilter("YT union pruning", buildKey, stage)
+                  union.mapChildren(child => pruneScan(child, child.output(index), addFilter))
+                }
+              case _ if directEnabled && hasBloomFilter(stage.plan) =>
+                val addFilter = SparkAdapter.instance.broadcastRangeFilter("YT direct pruning", buildKey, stage)
+                pruneScan(probe, key, addFilter)
+              case _ => probe
             }
+            if (buildRight) join.withNewChildren(Seq(updated, build)) else join.withNewChildren(Seq(build, updated))
           case _ => join
         }
     }
+  }
+
+  private def hasBloomFilter(plan: SparkPlan): Boolean = {
+    plan.exists(_.expressions.exists(_.exists(_.isInstanceOf[BloomFilterMightContain])))
   }
 
   private def pruneScan(plan: SparkPlan, key: Attribute, addFilter: AddFilter): SparkPlan = plan match {

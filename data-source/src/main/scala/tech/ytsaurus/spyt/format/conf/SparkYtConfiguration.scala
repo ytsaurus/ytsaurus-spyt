@@ -106,6 +106,9 @@ object SparkYtConfiguration {
 
       case object Enabled extends ConfigEntry[Boolean](s"$prefix.enabled", Some(false))
 
+      case object DirectBroadcastPruningEnabled
+        extends ConfigEntry[Boolean](s"$prefix.directBroadcastPruning.enabled", Some(false))
+
       case object UnionBroadcastPruningEnabled
         extends ConfigEntry[Boolean](s"$prefix.unionBroadcastPruning.enabled", Some(false))
 

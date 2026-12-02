@@ -57,6 +57,11 @@ trait SparkAdapter {
   def pushFilters(scanBuilder: ScanBuilder, filters: Seq[Expression]): Either[Seq[Filter], Seq[Predicate]]
   def getInputPartition(dsrddPartition: DataSourceRDDPartition): InputPartition
 
+  def injectSharedAggregateCte(
+    extensions: SparkSessionExtensions,
+    enabled: SparkSession => Boolean,
+    isYtTable: Table => Boolean): Unit
+
   def createPartitionedFile(partitionValues: InternalRow, filePath: String, start: Long, length: Long): PartitionedFile
   def createYtPartitionedFile[T <: YtPartitioningDelegate](delegate: T): YtPartitionedFileBase[T]
 

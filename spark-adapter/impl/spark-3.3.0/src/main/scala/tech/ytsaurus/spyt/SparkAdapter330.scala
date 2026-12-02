@@ -76,6 +76,11 @@ trait SparkAdapter330 extends SparkAdapter {
     dsrddPartition.inputPartitions.head
   }
 
+  override def injectSharedAggregateCte(
+    extensions: SparkSessionExtensions,
+    enabled: SparkSession => Boolean,
+    isYtTable: Table => Boolean): Unit = () // Available from Spark 4.2.
+
   override def createPartitionedFile(partitionValues: InternalRow, filePath: String,
     start: Long, length: Long): PartitionedFile = {
     PartitionedFile(partitionValues, filePath, start, length)

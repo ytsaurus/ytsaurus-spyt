@@ -10,6 +10,7 @@ import org.apache.spark.sql.catalyst.expressions.{Attribute, DynamicPruningExpre
 import org.apache.spark.sql.catalyst.optimizer.MergeSubplans
 import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
 import org.apache.spark.sql.catalyst.rules.Rule
+import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.expressions.filter.Predicate
 import org.apache.spark.sql.connector.read.{InputPartition, Scan, ScanBuilder}
 import org.apache.spark.sql.execution.{InSubqueryExec, SparkPlan, SubqueryBroadcastExec}
@@ -18,6 +19,8 @@ import org.apache.spark.sql.execution.datasources.v2.{DataSourceRDDPartition, Da
 import org.apache.spark.sql.execution.metric.SQLMetric
 import org.apache.spark.sql.sources.Filter
 import org.apache.spark.sql.types.StructType
+
+import tech.ytsaurus.spyt.format.optimizer.YtSharedAggregateCte
 
 import java.net.URI
 import scala.reflect.ClassTag
@@ -72,6 +75,14 @@ trait SparkAdapter420 extends SparkAdapter {
 
   override def copyDataSourceV2ScanRelation(rel: DataSourceV2ScanRelation, newScan: Scan): DataSourceV2ScanRelation = {
     rel.copy(scan = newScan)
+  }
+
+  override def injectSharedAggregateCte(
+    extensions: SparkSessionExtensions,
+    enabled: SparkSession => Boolean,
+    isYtTable: Table => Boolean): Unit = {
+    extensions.injectPlanNormalizationRule(session => new YtSharedAggregateCte(() => enabled(session), isYtTable))
+    extensions.injectOptimizerRule(_ => YtSharedAggregateCte.RemovePreserveCte)
   }
 
   override def createCatalogTable(

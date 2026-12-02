@@ -61,6 +61,10 @@ object SparkYtConfiguration {
     case object EarlyAggregateReuseEnabled
       extends ConfigEntry[Boolean](s"$prefix.earlyAggregateReuse.enabled", Some(false))
 
+    /** Share a multi-use YT aggregate CTE when a consumer needs every row on Spark 4.2 or later. */
+    case object SharedAggregateCteEnabled
+      extends ConfigEntry[Boolean](s"$prefix.sharedAggregateCte.enabled", Some(false))
+
     case object CountOptimizationEnabled
       extends ConfigEntry[Boolean](s"$prefix.countOptimization.enabled", Some(true))
 

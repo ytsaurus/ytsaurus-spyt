@@ -41,6 +41,20 @@ class YtClientRetryPolicyTest extends AnyFlatSpec with Matchers {
 
   behavior of "SPYT retry policy"
 
+  it should "retry configured top-level and nested errors" in {
+    val retry = retryTwice.copy(additionalErrorCodes = Set(120, 121))
+    val wrapped = new YTsaurusError(TError.newBuilder().setCode(1).setMessage("Internal RPC call failed")
+      .addInnerErrors(error(120).getError).build())
+    val pauses = Seq.fill(retry.maxRetries)(retry.initialBackoff)
+
+    retries(retryTwice, error(120)) shouldBe empty
+    retries(retry, error(120)) shouldBe pauses
+    retries(retry, error(121)) shouldBe pauses
+    retries(retry, wrapped) shouldBe pauses
+    retries(retry, error(overloadCode)).size shouldBe retry.maxRetries
+    retries(retry.copy(enabled = false), error(120)) shouldBe empty
+  }
+
   it should "retry a request rejected by an overloaded proxy" in {
     val pauses = retries(retryTwice, error(overloadCode))
 

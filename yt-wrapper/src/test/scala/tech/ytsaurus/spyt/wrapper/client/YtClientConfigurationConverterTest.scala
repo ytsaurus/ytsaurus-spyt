@@ -44,6 +44,27 @@ class YtClientConfigurationConverterTest extends AnyFlatSpec with Matchers {
     checkYtSettings(ytClientConfiguration(sparkConfWithYtSettings))
   }
 
+  it should "read additional retry codes with the other retry settings" in {
+    val conf = sparkConfWithYtSettings
+      .set("spark.hadoop.ytsaurus.retry.additionalErrorCodes", "120,121,120")
+      .set("spark.hadoop.yt.retry.maxBackoff", "15s")
+    val retry = ytClientConfiguration(conf).retry
+
+    retry.additionalErrorCodes shouldBe Set(120, 121)
+    retry.maxBackoff shouldBe Duration.ofSeconds(15)
+  }
+
+  it should "use an empty set by default and report invalid additional retry codes" in {
+    val key = "spark.hadoop.yt.retry.additionalErrorCodes"
+    val conf = sparkConfWithYtSettings
+
+    ytClientConfiguration(conf).retry.additionalErrorCodes shouldBe empty
+    ytClientConfiguration(conf.set(key, "")).retry.additionalErrorCodes shouldBe empty
+    ytClientConfiguration(conf.set(key, " ")).retry.additionalErrorCodes shouldBe empty
+    val error = intercept[NumberFormatException](ytClientConfiguration(conf.set(key, "120,typo")))
+    error.getMessage should include ("typo")
+  }
+
   it should "tunnel fixed-proxy RPC through the HTTP proxy configured in Spark" in {
     Using.Manager { use =>
       val listener = use(new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")))

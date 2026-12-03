@@ -56,6 +56,7 @@ object YtClientProvider extends YtClientProvider {
     })
   }
 
+  // A cache hit reuses the retry policy set at client creation, even across SparkContexts in the same JVM.
   private def cacheKey(normalizedProxy: String, fixedProxyAddress: Option[String],
     rpcClientListener: Option[SpytRpcClientListener]): String =
     Seq(normalizedProxy, fixedProxyAddress.getOrElse(""), rpcClientListener.map(_.id).getOrElse("")).mkString(";")

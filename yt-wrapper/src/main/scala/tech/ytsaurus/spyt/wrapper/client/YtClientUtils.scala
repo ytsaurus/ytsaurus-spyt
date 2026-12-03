@@ -209,10 +209,12 @@ trait YtClientUtils {
 
     def setRetries(retry: YtClientRetryConfiguration): RpcOptions = {
       if (retry.enabled) {
-        options.setRetryPolicyFactory(() => RetryPolicy.attemptLimited(retry.attemptLimit, RetryPolicy.forCodes(
+        val codes = retry.additionalErrorCodes ++ Set(
           YTsaurusErrorCode.RequestQueueSizeLimitExceeded.getCode,
           YTsaurusErrorCode.RpcRequestQueueSizeLimitExceeded.getCode,
-          YTsaurusErrorCode.TooManyRequests.getCode)))
+          YTsaurusErrorCode.TooManyRequests.getCode)
+        options.setRetryPolicyFactory(() => RetryPolicy.attemptLimited(retry.attemptLimit,
+          RetryPolicy.forCodes((code: Integer) => codes.contains(code))))
         options.setMinBackoffTime(retry.initialBackoff)
         options.setMaxBackoffTime(retry.maxBackoff)
       }

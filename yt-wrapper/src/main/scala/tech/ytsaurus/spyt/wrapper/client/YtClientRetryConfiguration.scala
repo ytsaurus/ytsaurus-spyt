@@ -11,15 +11,17 @@ import java.time.Duration
  * or a broken connection — carries no error code, and the client retries it at once whatever the codes are,
  * which is accepted here.
  *
- * @param enabled        retry requests at all, enabled by default
- * @param maxRetries     how many times a request is retried after its first attempt has failed
- * @param initialBackoff pause before the first retry, doubled after every retry
- * @param maxBackoff     upper bound of the pause
+ * @param enabled              retry requests at all, enabled by default
+ * @param maxRetries           how many times a request is retried after its first attempt has failed
+ * @param initialBackoff       pause before the first retry, doubled after every retry
+ * @param maxBackoff           upper bound of the pause
+ * @param additionalErrorCodes extra YT error codes that allow retrying a request
  */
 case class YtClientRetryConfiguration(enabled: Boolean,
   maxRetries: Int,
   initialBackoff: Duration,
-  maxBackoff: Duration) extends Serializable {
+  maxBackoff: Duration,
+  additionalErrorCodes: Set[Int] = Set.empty) extends Serializable {
 
   require(maxRetries >= 0, s"maxRetries must be non-negative, but was $maxRetries")
   require(maxRetries < Int.MaxValue, s"maxRetries must be less than ${Int.MaxValue}")
@@ -56,6 +58,8 @@ object YtClientRetryConfiguration {
 
   case object MaxBackoff extends ConfigEntry[Duration](s"$prefix.maxBackoff", Some(Duration.ofSeconds(30)))
 
+  case object AdditionalErrorCodes extends ConfigEntry[Array[Int]](s"$prefix.additionalErrorCodes", None)
+
   val default: YtClientRetryConfiguration = apply(_ => None)
 
   def apply(getByName: String => Option[String]): YtClientRetryConfiguration = {
@@ -72,11 +76,15 @@ object YtClientRetryConfiguration {
       }
     }
 
+    def readSet[T](entry: ConfigEntry[Array[T]]): Set[T] =
+      entry.get(getByName(entry.name).filter(_.trim.nonEmpty)).fold(Set.empty[T])(_.toSet)
+
     YtClientRetryConfiguration(
       enabled = read(Enabled),
       maxRetries = read(MaxRetries),
       initialBackoff = read(InitialBackoff),
-      maxBackoff = read(MaxBackoff)
+      maxBackoff = read(MaxBackoff),
+      additionalErrorCodes = readSet(AdditionalErrorCodes)
     )
   }
 }

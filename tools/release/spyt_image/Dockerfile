@@ -7,9 +7,9 @@ ARG PUBLISH_SCRIPTS_PATH
 
 RUN mkdir /data
 
-RUN apt-get update && apt-get install -y software-properties-common
+RUN apt-get update && apt-get install -y --no-install-recommends software-properties-common
 RUN add-apt-repository ppa:deadsnakes/ppa
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC apt-get install -y --no-install-recommends \
   curl \
   less \
   gdb \

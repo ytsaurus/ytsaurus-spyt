@@ -7,6 +7,7 @@ on:
       - 'spyt/2\.[0-9]+\.[0-9]+-alpha-[0-9]+'
       - 'spyt/2\.[0-9]+\.[0-9]+-beta-[0-9]+'
       - 'spyt/2\.[0-9]+\.[0-9]+-rc-[0-9]+'
+      - 'spyt/2\.[0-9]+\.[0-9]+-[0-9]+'
 
 jobs:
   start-vm:
@@ -50,6 +51,7 @@ jobs:
     runs-on: ${{ needs.start-vm.outputs.label }}
     outputs:
       release_version: ${{ steps.tag.outputs.RELEASE_VERSION }}
+      build_version: ${{ steps.tag.outputs.BUILD_VERSION }}
     steps:
       - name: Test deadsnakes
         run: |
@@ -63,6 +65,10 @@ jobs:
           RELEASE_VERSION=$(echo ${GITHUB_REF#refs/*/*/})
           echo "RELEASE_VERSION=$RELEASE_VERSION" >> $GITHUB_OUTPUT
           echo "RELEASE_VERSION=$RELEASE_VERSION"
+          # 2.11.2-1 -> 2.11.2: the image is rebuilt, the SPYT artifacts keep the released version
+          BUILD_VERSION=$(echo "$RELEASE_VERSION" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+$/\1/')
+          echo "BUILD_VERSION=$BUILD_VERSION" >> $GITHUB_OUTPUT
+          echo "BUILD_VERSION=$BUILD_VERSION"
 
   build_spyt:
     name: Build SPYT artifacts
@@ -79,54 +85,7 @@ jobs:
 
       - name: Run sbt build
         run: |
-          ./gradlew assemble -PcustomSpytVersion=${{ needs.prepare_env.outputs.release_version }}
-
-  publish_to_pypi:
-    name: Publish SPYT artifacts to PyPi
-    needs:
-      - start-vm
-      - prepare_env
-      - build_spyt
-    if: ${{ always() && (needs.build_spyt.result == 'success') }}
-    runs-on: ${{ needs.start-vm.outputs.label }}
-    steps:
-      - name: Set up python
-        run: |
-          ln -sf /usr/bin/python3.11 /usr/bin/python3
-          python3 -m pip install twine
-
-      - name: Publish to PyPi
-        run: |
-          cd spyt-package/build/wheel/
-          python3 -m twine upload \
-            --non-interactive \
-            --repository-url https://upload.pypi.org/legacy/ \
-            -u __token__ \
-            -p ${{ secrets.PYPI_API_TOKEN }} \
-            --verbose dist/*
-
-  publish_to_maven_central:
-    name: Publish SPYT artifacts to Maven Central
-    needs:
-      - start-vm
-      - prepare_env
-      - build_spyt
-    if: ${{ always() && (needs.build_spyt.result == 'success') }}
-    runs-on: ${{ needs.start-vm.outputs.label }}
-    steps:
-      - name: Set up JDK 17
-        uses: actions/setup-java@v3
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Publish to Maven Central
-        run: |
-          ./gradlew publish -PcustomSpytVersion=${{ needs.prepare_env.outputs.release_version }} \
-            -PossrhUsername=${{ secrets.OSSRH_USERNAME }} \
-            -PossrhPassword=${{ secrets.OSSRH_PASSWORD }} \
-            -PsigningPassword=${{ secrets.GPG_PASSWORD }} \
-            -PsigningKey="${{ secrets.GPG_PRIVATE_KEY }}"
+          ./gradlew assemble -PcustomSpytVersion=${{ needs.prepare_env.outputs.build_version }}
 
   build_and_publish_docker_image:
     name: Build and publish SPYT docker image
@@ -154,10 +113,8 @@ jobs:
     name: Stop VM
     needs:
       - start-vm
-      - publish_to_pypi
-      - publish_to_maven_central
       - build_and_publish_docker_image
-    if: ${{ always() && needs.publish_to_pypi.result == 'success' && needs.publish_to_maven_central.result == 'success' && needs.build_and_publish_docker_image.result == 'success' }}
+    if: ${{ always() && needs.build_and_publish_docker_image.result == 'success' }}
     runs-on: trampoline
     steps:
       - name: Stop YC runner

@@ -117,6 +117,14 @@ jobs:
             --spyt-version ${{ needs.prepare_env.outputs.release_version }}
           docker push ghcr.io/ytsaurus/spyt:${{ needs.prepare_env.outputs.release_version }}
 
+      - name: Build and push offline spyt docker image with Spark 3.5.8
+        run: |
+          cd tools/release/spyt_image
+          bash ./build.sh \
+            --spyt-version ${{ needs.prepare_env.outputs.release_version }} \
+            --spark-version 3.5.8
+          docker push ghcr.io/ytsaurus/spyt:${{ needs.prepare_env.outputs.release_version }}-pyspark-3.5.8
+
   stop-vm:
     name: Stop VM
     needs:

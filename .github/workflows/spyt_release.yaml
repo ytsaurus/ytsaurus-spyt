@@ -19,9 +19,10 @@ jobs:
     steps:
       - name: Start YC runner
         id: start-yc-runner
-        uses: yc-actions/yc-github-runner@v1
+        uses: yc-actions/yc-github-runner@v2.1.0
         with:
           mode: start
+          retry-timeout: PT5M
           yc-sa-json-credentials: ${{ secrets.YC_SA_JSON_CREDENTIALS }}
           github-token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
           folder-id: ${{ vars.YC_FOLDER_ID }}
@@ -33,7 +34,11 @@ jobs:
           core-fraction: 100
           disk-type: network-ssd-nonreplicated
           disk-size: 93GB
-          runner-version: '2.337.0'
+          user: ${{ secrets.YC_VM_USERNAME }}
+          ssh-public-key: ${{ secrets.YC_VM_SSH_PUBLIC_KEY }}
+          public-ip: false
+          ttl: PT24H
+          runner-home-dir: /actions-runner
 
   checkout:
     name: Checkout sources
@@ -85,7 +90,10 @@ jobs:
 
       - name: Run sbt build
         run: |
-          ./gradlew assemble -PcustomSpytVersion=${{ needs.prepare_env.outputs.build_version }}
+          ./gradlew assemble -PcustomSpytVersion=${{ needs.prepare_env.outputs.build_version }} \
+            -Dorg.gradle.internal.http.connectionTimeout=120000 \
+            -Dorg.gradle.internal.http.socketTimeout=120000 \
+            --refresh-dependencies
 
   build_and_publish_docker_image:
     name: Build and publish SPYT docker image
@@ -118,9 +126,10 @@ jobs:
     runs-on: trampoline
     steps:
       - name: Stop YC runner
-        uses: yc-actions/yc-github-runner@v1
+        uses: yc-actions/yc-github-runner@v2.1.0
         with:
           mode: stop
+          retry-timeout: PT5M
           yc-sa-json-credentials: ${{ secrets.YC_SA_JSON_CREDENTIALS }}
           github-token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
           label: ${{ needs.start-vm.outputs.label }}

@@ -1,8 +1,9 @@
+import argparse
 import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 import requests
@@ -10,8 +11,10 @@ from requests.exceptions import ConnectionError, HTTPError, RequestException, Ti
 from pyspark import __version__ as pyspark_version
 from yt.wrapper import YtClient
 from yt.wrapper.common import SECRET_PREFIXES_RE
+from yt.wrapper.http_helpers import get_token, get_user_name
 
-from .utils import SparkDiscovery
+from .task_proxy import TaskProxyInfo
+from .utils import SparkDiscovery, call_get_proxy_address_url, parse_bool, upload_local_files
 from ._submit_common import SubmissionStatus, ApplicationStatus, _retry_with_backoff
 
 
@@ -31,10 +34,11 @@ class RestClusterEndpoints:
     rest_host_port: str
     version: str
     scheme: str = "http"
+    task_proxy_url: str = None
 
     @property
     def rest_base_url(self) -> str:
-        return "{}://{}".format(self.scheme, self.rest_host_port)
+        return self.task_proxy_url or "{}://{}".format(self.scheme, self.rest_host_port)
 
     @staticmethod
     def discover(discovery_path, yt_client, scheme="http"):
@@ -85,7 +89,10 @@ class SparkRestClient:
         headers = {**self.extra_headers, **(extra_headers or {})}
         response = self.session.request(
             method, url, json=json, headers=headers, timeout=self.timeout,
+            allow_redirects=self.endpoints.task_proxy_url is None,
         )
+        if self.endpoints.task_proxy_url and 300 <= response.status_code < 400:
+            raise HTTPError(f"Unexpected redirect from task proxy: HTTP {response.status_code}", response=response)
         if not response.ok:
             logger.error("REST %s %s failed %s: %s", method, url, response.status_code,
                          self._redact_secrets(response.text))
@@ -131,7 +138,7 @@ class _SubmitRejectedError(RuntimeError):
 
 class SparkSubmissionClient(object):
     def __init__(self, gateway=None, proxy=None, discovery_path=None,
-                 user=None, token=None, timeout_sec=30.0):
+                 user=None, token=None, timeout_sec=30.0, yt_client=None, task_proxy_url=None):
         """Create a submission client with an HTTP request timeout in seconds."""
         if proxy is None or discovery_path is None:
             raise TypeError("proxy and discovery_path are required")
@@ -149,7 +156,8 @@ class SparkSubmissionClient(object):
         self._user = user
         self._token = token
         self._timeout_sec = timeout_sec
-        self._yt_client = YtClient(proxy=self._proxy, token=self._token)
+        self._yt_client = yt_client if yt_client is not None else YtClient(proxy=self._proxy, token=self._token)
+        self._task_proxy_url = task_proxy_url
         self._rest_cache = None
 
     @classmethod
@@ -293,7 +301,16 @@ class SparkSubmissionClient(object):
         eps = RestClusterEndpoints.discover(
             discovery_path=self._discovery_path, yt_client=self._yt_client,
         )
-        self._rest_cache = SparkRestClient(eps, timeout_sec=self._timeout_sec)
+        discovery = SparkDiscovery(self._discovery_path)
+        task_proxy_url = self._task_proxy_url or TaskProxyInfo.master_rest_url(discovery, self._yt_client)
+        headers = {}
+        if task_proxy_url:
+            token = self._token or get_token(client=self._yt_client)
+            if not token:
+                raise RuntimeError("A YT token is required to submit through task proxy")
+            eps = replace(eps, task_proxy_url=task_proxy_url)
+            headers["Authorization"] = f"OAuth {token}"
+        self._rest_cache = SparkRestClient(eps, extra_headers=headers, timeout_sec=self._timeout_sec)
 
     @property
     def _rest(self):
@@ -397,3 +414,70 @@ class SparkLauncher(object):
         for k, v in conf.items():
             self.set_conf(k, v)
         return self
+
+
+def rest_submit(discovery_path, spark_args, python_version, local_files, client, rest_url):
+    parser = argparse.ArgumentParser(prog="spark-submit-yt", add_help=False, allow_abbrev=False)
+    parser.add_argument("--deploy-mode", choices=["cluster"], required=True)
+    parser.add_argument("--conf", action="append", default=[])
+    parser.add_argument("--class", dest="main_class")
+    parser.add_argument("--name")
+    for option in ("jars", "files", "py-files", "driver-memory", "driver-cores", "executor-memory",
+                   "executor-cores", "total-executor-cores", "num-executors"):
+        parser.add_argument(f"--{option}")
+    parser.add_argument("resource")
+    parser.add_argument("app_args", nargs=argparse.REMAINDER)
+    args = parser.parse_args(spark_args)
+
+    conf = {"spark.pyspark.python": f"python{python_version}"} if python_version else {}
+    for entry in args.conf:
+        key, sep, value = entry.partition("=")
+        if not sep or not key:
+            parser.error("--conf requires a key=value argument")
+        conf[key] = value
+
+    for key, value in {
+        "spark.driver.memory": args.driver_memory,
+        "spark.driver.cores": args.driver_cores,
+        "spark.executor.memory": args.executor_memory,
+        "spark.executor.cores": args.executor_cores,
+        "spark.cores.max": args.total_executor_cores,
+        "spark.executor.instances": args.num_executors,
+    }.items():
+        if value is not None:
+            conf[key] = value
+
+    submission_id_file = conf.pop("spark.rest.client.submissionIdFile", None)
+    wait_for_completion = parse_bool(conf.pop("spark.standalone.submit.waitAppCompletion", "true"))
+    submitter = SparkSubmissionClient(
+        proxy=call_get_proxy_address_url(required=True, client=client),
+        discovery_path=discovery_path,
+        user=get_user_name(client=client),
+        token=get_token(client=client),
+        yt_client=client,
+        task_proxy_url=rest_url,
+    )
+    launcher = (submitter.new_launcher()
+                .set_main_class(args.main_class)
+                .set_app_name(args.name)
+                .set_spark_conf(conf))
+    paths = [args.resource, args.jars or "", args.files or "", args.py_files or ""]
+    resource, jars, files, py_files = upload_local_files(paths, client) if local_files else paths
+    launcher.set_app_resource(resource).add_app_args(*args.app_args)
+    for paths, add in ((jars, launcher.add_jar), (files, launcher.add_file), (py_files, launcher.add_py_file)):
+        if paths:
+            for path in paths.split(","):
+                add(path)
+
+    logger.info("Submitting application through %s", rest_url)
+    submission_id = submitter.submit(launcher, RetryConfig(enable_retry=False))
+    logger.info("Submitted application as %s", submission_id)
+    if submission_id_file:
+        with open(submission_id_file, "x") as output:
+            output.write(submission_id)
+
+    if not wait_for_completion:
+        return 0
+    status = submitter.wait_final(submission_id)
+    logger.info("Driver %s finished with status %s", submission_id, status.value)
+    return 0 if status is SubmissionStatus.FINISHED else 1

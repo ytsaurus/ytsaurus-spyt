@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from requests.exceptions import HTTPError
 
 from spyt.submit import (
     ApplicationStatus,
@@ -258,3 +259,118 @@ def test_submit_master_response_handling(monkeypatch, side_effect, return_value,
     else:
         assert client.submit(launcher, cfg) == returns
     assert rest.submit.call_count == expected_calls
+
+
+def test_task_proxy_rest_discovery_and_authentication():
+    from spyt.task_proxy import TaskProxyInfo
+    from spyt.utils import SparkDiscovery
+
+    discovery = SparkDiscovery("//disc")
+    enabled_path = discovery.conf().join("spark_conf").join("spark.ytsaurus.taskProxy.enabled")
+    yt_client = MagicMock()
+    yt_client.exists.return_value = True
+    yt_client.get.side_effect = {
+        str(enabled_path): "true",
+        TaskProxyInfo.CONFIG: {"base_domain": "proxy.example.test"},
+    }.__getitem__
+    endpoints = RestClusterEndpoints("internal:7077", "internal:6066", "2.13.0")
+    expected_url = "https://proxy.example.test/tasks/id/op-1/master/rest/v1/submissions/status/d1"
+    with patch.object(RestClusterEndpoints, "discover", return_value=endpoints), \
+         patch("spyt.utils.yt_list", return_value=["op-1"]) as list_node, \
+         patch("spyt.submit.requests.Session") as session:
+        response = session.return_value.request.return_value
+        response.status_code = 200
+        response.json.return_value = {"success": True, "driverState": "FINISHED"}
+        client = SparkSubmissionClient(proxy="test-proxy", discovery_path="//disc", token="test-token",
+                                       yt_client=yt_client)
+
+        assert client.get_status("d1") is SubmissionStatus.FINISHED
+
+        session.return_value.request.assert_called_once_with(
+            "GET", expected_url, json=None, headers={"Authorization": "OAuth test-token"},
+            timeout=30.0, allow_redirects=False,
+        )
+    list_node.assert_called_once_with(discovery.operation(), client=yt_client)
+    yt_client.read_table.assert_not_called()
+
+
+@pytest.mark.parametrize("configured", [None, "false"])
+def test_task_proxy_disabled_uses_direct_rest(configured):
+    yt_client = MagicMock()
+    yt_client.exists.return_value = configured is not None
+    yt_client.get.return_value = configured
+    endpoints = RestClusterEndpoints("internal:7077", "internal:6066", "2.13.0")
+    with patch.object(RestClusterEndpoints, "discover", return_value=endpoints), \
+         patch("spyt.submit.requests.Session") as session:
+        session.return_value.request.return_value = _Resp({"success": True, "driverState": "RUNNING"})
+        client = SparkSubmissionClient(proxy="test-proxy", discovery_path="//disc", token="test-token",
+                                       yt_client=yt_client)
+
+        assert client.get_status("d1") is SubmissionStatus.RUNNING
+
+        session.return_value.request.assert_called_once_with(
+            "GET", "http://internal:6066/v1/submissions/status/d1", json=None, headers={},
+            timeout=30.0, allow_redirects=True,
+        )
+
+
+def test_task_proxy_rest_rejects_redirects():
+    rest_url = "https://proxy.example.test/tasks/id/op-1/master/rest"
+    session = MagicMock()
+    response = session.request.return_value
+    response.status_code = 302
+    client = SparkRestClient(RestClusterEndpoints("m:7077", "m:6066", "2.13.0", task_proxy_url=rest_url),
+                             session=session)
+
+    with pytest.raises(HTTPError, match="Unexpected redirect from task proxy: HTTP 302"):
+        client.status("d1")
+
+    assert session.request.call_args.kwargs["allow_redirects"] is False
+    response.json.assert_not_called()
+
+
+@pytest.mark.parametrize("state,exit_code", [("FINISHED", 0), ("FAILED", 1)])
+def test_raw_submit_uses_python_task_proxy_client(tmp_path, state, exit_code):
+    from spyt.standalone import raw_submit
+    from spyt.task_proxy import TaskProxyInfo
+
+    rest_url = "https://proxy.example.test/tasks/id/op-1/master/rest"
+    submission_id_file = tmp_path / "submission-id"
+    yt_client = MagicMock()
+    endpoints = RestClusterEndpoints("internal:7077", "internal:6066", "2.13.0")
+    with patch.object(TaskProxyInfo, "master_rest_url", return_value=rest_url), \
+         patch.object(RestClusterEndpoints, "discover", return_value=endpoints), \
+         patch("spyt.standalone.check_permission", return_value={"action": "allow"}), \
+         patch("spyt.submit.upload_local_files", return_value=["yt:///tmp/app.py", "", "", "yt:///tmp/lib.zip"]), \
+         patch("spyt.standalone.subprocess.call") as spark_submit, \
+         patch("spyt.submit.call_get_proxy_address_url", return_value="test-proxy"), \
+         patch("spyt.submit.get_user_name", return_value="alice"), \
+         patch("spyt.submit.get_token", return_value="test-token"), \
+         patch("spyt.submit.requests.Session") as session:
+        response = session.return_value.request.return_value
+        response.status_code = 200
+        response.json.side_effect = [
+            {"success": True, "submissionId": "d1"},
+            {"success": True, "driverState": state},
+        ]
+
+        assert raw_submit("//disc", str(tmp_path / "no-spark"), [
+            "--deploy-mode=cluster", "--name", "proxy-smoke", "--executor-memory", "1g",
+            "--conf", f"spark.rest.client.submissionIdFile={submission_id_file}",
+            "--py-files", "local:/lib.zip", "local:/app.py", "--input", "sample",
+        ], python_version="3.13", client=yt_client) == exit_code
+
+    spark_submit.assert_not_called()
+    assert submission_id_file.read_text() == "d1"
+    submit, status = session.return_value.request.call_args_list
+    assert submit.args == ("POST", f"{rest_url}/v1/submissions/submit")
+    assert status.args == ("GET", f"{rest_url}/v1/submissions/status/d1")
+    assert submit.kwargs["headers"]["Authorization"] == "OAuth test-token"
+    body = submit.kwargs["json"]
+    assert body["action"] == "SpytSubmitRequest"
+    assert body["appResource"] == "yt:///tmp/app.py"
+    assert body["appArgs"] == ["--input", "sample"]
+    assert body["sparkProperties"]["spark.app.name"] == "proxy-smoke"
+    assert body["sparkProperties"]["spark.executor.memory"] == "1g"
+    assert body["sparkProperties"]["spark.pyspark.python"] == "python3.13"
+    assert body["sparkProperties"]["spark.submit.pyFiles"] == "yt:///tmp/lib.zip"

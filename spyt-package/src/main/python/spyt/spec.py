@@ -4,6 +4,7 @@ import os
 import shlex
 from dataclasses import dataclass, field
 from typing import Any, List, NamedTuple, Optional
+from urllib.parse import urlsplit
 
 from spyt.dependency_utils import require_yt_client
 
@@ -82,6 +83,7 @@ class CommonComponentConfig():
     spyt_home: str = None
     extra_file_paths: List[str] = field(default_factory=list)
     docker_image: Optional[str] = None
+    task_proxy_base_url: Optional[str] = None
 
     def __post_init__(self):
         enable_squashfs = self.enablers and self.enablers.enable_squashfs
@@ -216,9 +218,23 @@ def _create_file_and_layer_paths(config, enable_squashfs: bool, spark_distributi
     return file_paths, layer_paths
 
 
+def _master_proxy_spark_conf(common_params: CommonSpecParams):
+    base_url = common_params.config.task_proxy_base_url
+    if not base_url:
+        return {}
+    return {
+        "spark.ui.proxyBase": f"{urlsplit(base_url).path}/master/ui",
+        "spark.ui.reverseProxy": "true",
+        "spark.ui.reverseProxyUrl": f"{base_url}/master/ui",
+    }
+
+
 def build_hs_spec(builder: VanillaSpecBuilder, common_params: CommonSpecParams, config: HistoryServerConfig,
                   enable_task_proxy: bool):
     spark_conf_hs = common_params.spark_conf.copy()
+    if common_params.config.task_proxy_base_url:
+        base_path = urlsplit(common_params.config.task_proxy_base_url).path
+        spark_conf_hs["spark.ui.proxyBase"] = f"{base_path}/history/ui"
     if "spark.workerLog.tablePath" not in spark_conf_hs:
         worker_log_location = "yt:/{}".format(common_params.config.spark_discovery.worker_log())
         spark_conf_hs["spark.workerLog.tablePath"] = worker_log_location
@@ -252,7 +268,8 @@ def build_hs_spec(builder: VanillaSpecBuilder, common_params: CommonSpecParams, 
 
 def build_master_spec(builder: VanillaSpecBuilder, common_params: CommonSpecParams, config: MasterConfig,
                       enable_task_proxy: bool):
-    extra_java_opts = common_params.extra_java_opts + spark_conf_to_opts(common_params.spark_conf)
+    spark_conf_master = {**common_params.spark_conf, **_master_proxy_spark_conf(common_params)}
+    extra_java_opts = common_params.extra_java_opts + spark_conf_to_opts(spark_conf_master)
     master_command = _launcher_command("Master", common_params, extra_java_opts=extra_java_opts)
     master_environment = {
         "SPARK_MASTER_PORT": str(config.master_port),
@@ -278,7 +295,7 @@ def build_worker_spec(builder: VanillaSpecBuilder, job_type: str,
     def _script_absolute_path(script):
         return os.path.join(common_params.config.spyt_home, script)
 
-    spark_conf_worker = common_params.spark_conf.copy()
+    spark_conf_worker = {**common_params.spark_conf, **_master_proxy_spark_conf(common_params)}
 
     if "spark.workerLog.tablePath" not in spark_conf_worker:
         worker_log_location = "yt:/{}".format(common_params.config.spark_discovery.worker_log())

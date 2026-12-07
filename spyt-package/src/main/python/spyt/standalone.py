@@ -10,9 +10,8 @@ from spyt.dependency_utils import require_yt_client
 
 require_yt_client()
 
-from yt.wrapper.cypress_commands import exists, copy as cypress_copy, get as yt_get  # noqa: E402
+from yt.wrapper.cypress_commands import exists, get as yt_get  # noqa: E402
 from yt.wrapper.acl_commands import check_permission  # noqa: E402
-from yt.wrapper.file_commands import upload_file_to_cache  # noqa: E402
 from yt.wrapper.http_helpers import get_token, get_user_name  # noqa: E402
 from yt.wrapper.operation_commands import TimeWatcher, \
     abort_operation, get_operation_state  # noqa: E402
@@ -28,9 +27,10 @@ except Exception:
 from .conf import merge_plugin_spark_conf, read_plugin_conf, read_remote_conf, validate_cluster_version, \
     update_config_inplace, validate_custom_params, validate_mtn_config, read_global_conf, \
     worker_num_limit, validate_worker_num, read_cluster_conf, validate_ssd_config, cuda_toolkit_version  # noqa: E402
+from ._variant import PACKAGE_VARIANT  # noqa: E402
 from .task_proxy import TaskProxyInfo  # noqa: E402
 from .utils import get_spark_master, base_spark_conf, SparkDiscovery, SparkCluster, call_get_proxy_address_url, \
-    parse_bool, _add_conf, check_spark_version, create_base_spark_env  # noqa: E402
+    parse_bool, _add_conf, check_spark_version, create_base_spark_env, upload_local_files  # noqa: E402
 from .enabler import SpytEnablers  # noqa: E402
 from .spec import SparkDefaultArguments, CommonComponentConfig, MasterConfig, WorkerConfig, HistoryServerConfig, \
     build_spark_operation_spec, WorkerResources  # noqa: E402
@@ -151,6 +151,15 @@ def raw_submit(discovery_path, spark_home, spark_args,
         raise RuntimeError(
             'No permission for reading cluster, actual permission status is ' + str(permission_status))
     discovery = SparkDiscovery(discovery_path=discovery_path)
+    cluster_mode = "--deploy-mode=cluster" in spark_args or any(
+        flag == "--deploy-mode" and value == "cluster" for flag, value in zip(spark_args, spark_args[1:])
+    )
+    if PACKAGE_VARIANT == "main-2-11" and cluster_mode:
+        rest_url = TaskProxyInfo.master_rest_url(discovery, client)
+        if rest_url:
+            from .submit import rest_submit
+            return rest_submit(discovery_path, spark_args, python_version, local_files, client, rest_url)
+
     task_proxy = TaskProxyInfo.maybe_task_proxy(discovery, client)
 
     cluster_conf = read_cluster_conf(str(discovery.conf()), client)
@@ -167,36 +176,7 @@ def raw_submit(discovery_path, spark_home, spark_args,
     spark_env = _create_spark_env(client, spark_home)
 
     if local_files:
-        remote_paths = {}
-        new_spark_args = []
-        # Matches "FS:/..." path sequence
-        local_files_pattern = "[A-Za-z0-9]+:/[^,]+(,[A-Za-z0-9]+:/[^,]+)*"
-        for spark_arg in spark_args:
-            is_file_list = re.fullmatch(local_files_pattern, spark_arg)
-            if not is_file_list:
-                new_spark_args.append(spark_arg)
-                continue
-            file_list = spark_arg.split(",")
-            new_file_list = []
-            for single_file in file_list:
-                if single_file.startswith('local:/'):
-                    local_file_path = single_file[7:]  # Drops prefix
-                    if local_file_path not in remote_paths:
-                        _, file_extension = os.path.splitext(local_file_path)
-                        destination = upload_file_to_cache(local_file_path, client=client)
-                        destination_ext = "{}{}".format(destination, file_extension)
-                        if file_extension != "":
-                            cypress_copy(destination, destination_ext, ignore_existing=True, client=client)  # Extension is necessary
-                        else:
-                            logger.warn("%s has no extension. Usually such files are unacceptable")
-                        logger.info("%s has been uploaded to YT as %s", local_file_path, destination_ext)
-                        remote_paths[local_file_path] = "yt:/{}".format(destination_ext)
-                    new_file_list.append(remote_paths[local_file_path])
-                else:
-                    new_file_list.append(single_file)
-            new_spark_arg = ",".join(new_file_list)
-            new_spark_args.append(new_spark_arg)
-        spark_args = new_spark_args
+        spark_args = upload_local_files(spark_args, client)
 
     # replace stdin to avoid https://bugs.openjdk.java.net/browse/JDK-8211842
     return subprocess.call(spark_base_args + spark_args, env=spark_env, stdin=subprocess.PIPE)
@@ -468,13 +448,6 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
 
     spark_discovery = SparkDiscovery(discovery_path=discovery_path)
 
-    current_operation_id = SparkDiscovery.getOption(spark_discovery.operation(), client=client)
-    if current_operation_id is not None and get_operation_state(current_operation_id, client=client).is_running():
-        if abort_existing:
-            abort_spark_operations(spark_discovery, client)
-        else:
-            raise RuntimeError("This spark cluster is started already, use --abort-existing for auto restarting")
-
     global_conf = read_global_conf(client=client)
     if spark_cluster_version is None:
         spark_cluster_version = __scala_version__
@@ -538,6 +511,26 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
     enablers.apply_config(dynamic_config)
     dynamic_config['spark_conf'][SpytEnablers.TASK_PROXY_KEY] = str(enablers.enable_task_proxy or False).lower()
 
+    task_proxy_base_url = None
+    job_operation_id = "${YT_OPERATION_ID}"
+    if enablers.enable_task_proxy:
+        task_proxy_config = yt_get("//sys/task_proxies/config", client=client)
+        base_domain = task_proxy_config.get("base_domain")
+        if not isinstance(base_domain, str) or not re.fullmatch(r"[a-zA-Z0-9.-]+", base_domain):
+            raise ValueError("Expected a base_domain hostname in //sys/task_proxies/config")
+        operation_alias = operation_alias or dynamic_config.get("operation_spec", {}).get("alias")
+        if operation_alias and not re.fullmatch(r"\*[a-z0-9_]{1,30}", operation_alias):
+            raise ValueError("Task proxy requires an operation alias matching '*[a-z0-9_]{1,30}'")
+        operation_route = f"alias/{operation_alias[1:]}" if operation_alias else f"id/{job_operation_id}"
+        task_proxy_base_url = f"https://{base_domain}/tasks/{operation_route}"
+
+    current_operation_id = SparkDiscovery.getOption(spark_discovery.operation(), client=client)
+    if current_operation_id is not None and get_operation_state(current_operation_id, client=client).is_running():
+        if abort_existing:
+            abort_spark_operations(spark_discovery, client)
+        else:
+            raise RuntimeError("This spark cluster is started already, use --abort-existing for auto restarting")
+
     spark_discovery.create(client)
 
     job_types = ['master']
@@ -551,7 +544,7 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
         cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, enable_ytsaurus_shuffle,
         tcp_proxy_range_start, tcp_proxy_range_size, enable_stderr_table, "spark", spark_discovery, group_id,
         cluster_java_home, tvm_secret, extra_file_paths=extra_file_paths,
-        docker_image=docker_image
+        docker_image=docker_image, task_proxy_base_url=task_proxy_base_url
     )
     master_config = MasterConfig(master_memory_limit, master_port)
     worker_config = WorkerConfig(
@@ -585,12 +578,18 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
         _wait_master_start(op, spark_discovery, client)
         logger.info("Master operation %s", op.id)
 
+        if task_proxy_base_url and not operation_alias:
+            # Separate worker and driver jobs have their own YT_OPERATION_ID.
+            args['common_config'] = dataclasses.replace(
+                common_config, task_proxy_base_url=task_proxy_base_url.replace(job_operation_id, str(op.id))
+            )
+
         if enable_multi_operation_mode:
             child_args = args.copy()
             child_args['job_types'] = ['worker']
             if child_args['common_config'].operation_alias:
                 child_args['common_config'] = dataclasses.replace(
-                    common_config,
+                    child_args['common_config'],
                     operation_alias=common_config.operation_alias + "_workers"
                 )
             child_builder = build_spark_operation_spec(**child_args)

@@ -550,7 +550,8 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
                                     files: Optional[List[str]] = None,
                                     jars: Optional[List[str]] = None,
                                     docker_image: Optional[str] = None,
-                                    docker_auth: Optional[dict] = None):
+                                    docker_auth: Optional[dict] = None,
+                                    task_proxy_base_domain: Optional[str] = None):
     rpc_job_proxy = parse_bool(params.spark_conf.get("spark.ytsaurus.rpc.job.proxy.enabled", "true"))
     memory_limit = parse_memory(params.driver_memory)
     if rpc_job_proxy:
@@ -568,6 +569,12 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
     spark_conf = merge_plugin_spark_conf(params.spark_conf, {
         "spark.driver.extraJavaOptions": f"-Djava.net.preferIPv6Addresses={prefer_ipv6}",
     })
+    if task_proxy_base_domain is not None:
+        spark_conf["spark.ytsaurus.driver.taskProxy.baseDomain"] = task_proxy_base_domain
+        spark_conf.pop("spark.ytsaurus.driver.operation.alias", None)
+        if alias:
+            spark_conf["spark.ytsaurus.driver.operation.alias"] = alias
+
     command = [
         f"{spark_home}/bin/spark-submit",
         "--master", f"ytsaurus://{yt_proxy}",
@@ -587,7 +594,16 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
     if jars:
         command.extend(["--jars", ",".join(jars)])
     command_string = shlex.join(command)
-    command_string += ' --conf "spark.ytsaurus.driver.operation.id=$YT_OPERATION_ID" spark-internal'
+    command_string += ' --conf "spark.ytsaurus.driver.operation.id=$YT_OPERATION_ID"'
+    if task_proxy_base_domain is not None:
+        if alias:
+            operation_route = "alias/" + shlex.quote(alias[1:] if alias.startswith("*") else alias)
+        else:
+            operation_route = 'id/"$YT_OPERATION_ID"'
+        proxy_base = f"/tasks/{operation_route}/driver/ui"
+        command_string += f" --conf spark.ui.proxyBase={proxy_base}"
+        command_string += ' --conf "spark.ui.port=$YT_PORT_0"'
+    command_string += " spark-internal"
 
     operation_spec = {
         "title": title,
@@ -601,6 +617,11 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
         operation_spec.setdefault("annotations", {}).update({
             "settings_hash": settings_hash,
         })
+    if task_proxy_base_domain is not None:
+        operation_spec.setdefault("annotations", {})["task_proxy"] = {
+            "enabled": True,
+            "tasks_info": {"driver": {"ui": {"protocol": "http", "port_index": 0}}},
+        }
 
     file_paths, layer_paths = _create_file_and_layer_paths(config, enablers.enable_squashfs, spark_distr_paths)
 
@@ -628,6 +649,8 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
         task_spec["enable_shuffle_service_in_job_proxy"] = True
 
     builder = VanillaSpecBuilder()
+    if task_proxy_base_domain is not None:
+        task_spec["port_count"] = 1
     builder.begin_task("driver") \
         .command(f"{setup} && {command_string}") \
         .job_count(1) \

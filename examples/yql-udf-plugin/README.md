@@ -190,6 +190,16 @@ yt --proxy YOUR_CLUSTER complete-op OPERATION_ID
 Use `--pool` to choose a scheduler pool. Resource defaults are
 `--driver-memory 4G --executor-memory 8G --executor-cores 2 --num-executors 2`.
 
+## Run UserAgent::Parse in classic Spark
+
+Both examples use the `spyt2.12.0` environment for submission. The driver logs
+show `YandexBrowser` and `WebKit`. Each script starts with its launch commands:
+
+- [Standalone](user_agent_standalone.py) starts a YQL UDF-enabled cluster with
+  `spark-launch-yt` and runs the query with `spark-submit-yt` in cluster mode.
+- [Direct Submit](user_agent_direct_submit.py) uses `spark-submit` in cluster
+  mode.
+
 ## Query mapping and types
 
 | Result label | Spark SQL call or result |

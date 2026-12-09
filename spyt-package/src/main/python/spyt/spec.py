@@ -473,7 +473,13 @@ def build_spark_operation_spec(config: dict, client: YtClient,
         environment["YT_METRICS_PULL_PORT"] = metrics_pull_port
         operation_spec["annotations"]["solomon_resolver_tag"] = "spark"
         operation_spec["annotations"]["solomon_resolver_ports"] = [int(metrics_pull_port), int(agent_pull_port)]
+    if common_config.enablers.enable_task_proxy and common_config.task_proxy_base_url:
+        environment["SPYT_TASK_PROXY_BASE_DOMAIN"] = urlsplit(common_config.task_proxy_base_url).netloc
     if common_config.enablers.enable_task_proxy:
+        if job_types == ["history"]:
+            # The legacy is_spark discovery mode requires a master.
+            operation_spec["annotations"] = operation_spec["annotations"].copy()
+            operation_spec["annotations"].pop("is_spark", None)
         operation_spec["annotations"]["task_proxy"] = {
             "enabled": True,
             "tasks_info": {}

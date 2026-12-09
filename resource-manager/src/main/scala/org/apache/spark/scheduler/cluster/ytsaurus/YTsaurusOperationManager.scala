@@ -16,7 +16,7 @@ import org.apache.spark.util.{Utils, VersionUtils}
 import org.apache.spark.{SparkConf, SparkContext, SparkException}
 import tech.ytsaurus.client.{YTsaurusClient, YTsaurusClientConfig}
 import tech.ytsaurus.client.operations.{Spec, VanillaSpec}
-import tech.ytsaurus.client.request.{CompleteOperation, GetOperation, PatchOperationSpec, UpdateOperationParameters, VanillaOperation}
+import tech.ytsaurus.client.request.{CompleteOperation, GetOperation, PatchOperationSpec, VanillaOperation}
 import tech.ytsaurus.client.rpc.{RpcOptions, YTsaurusClientAuth}
 import tech.ytsaurus.core.GUID
 import tech.ytsaurus.core.cypress.YPath
@@ -88,17 +88,7 @@ private[spark] class YTsaurusOperationManager(
   }
 
   def setOperationDescription(operation: YTsaurusOperation, description: Map[String, String]): Unit = {
-    val yTreeDescription = description.foldLeft(YTree.mapBuilder()) { case (builder, (k, v)) =>
-      builder.key(k).value(v)
-    }.buildMap()
-    val annotations = YTree.mapBuilder().key("description").value(yTreeDescription).buildMap()
-    val req = UpdateOperationParameters
-      .builder()
-      .setOperationId(operation.id)
-      .setAnnotations(annotations)
-      .build()
-
-    ytClient.updateOperationParameters(req)
+    YtWrapper.updateOperationDescription(operation.id, description)(ytClient)
   }
 
   def stopExecutors(sc: SparkContext): Unit = {

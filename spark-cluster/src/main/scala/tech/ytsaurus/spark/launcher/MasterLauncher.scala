@@ -61,6 +61,8 @@ object MasterLauncher extends App
           log.info("Tcp proxy port addresses updated")
         }
 
+        publishWebUi(yt, "Master Web UI", masterAddress.webUiUri.toString)
+
         autoscalerConf foreach { conf =>
           AutoScaler.start(AutoScaler.build(conf, discoveryService, yt), conf, additionalMetrics)
         }

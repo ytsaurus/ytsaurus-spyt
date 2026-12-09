@@ -21,7 +21,7 @@ object HistoryServerLauncher extends App with VanillaLauncher with SparkLauncher
     withCypressDiscovery(baseDiscoveryPath, yt) { cypressDiscovery =>
       val tcpRouter = TcpProxyService().register("SHS")(yt)
 
-      withService(startHistoryServer(logPath, memory, cypressDiscovery)) { historyServer =>
+      withService(startHistoryServer(logPath, memory)) { historyServer =>
         val historyServerAddress =
           tcpRouter.map(_.getExternalAddress("SHS")).getOrElse(historyServer.address)
 
@@ -30,6 +30,9 @@ object HistoryServerLauncher extends App with VanillaLauncher with SparkLauncher
           updateTcpAddress(historyServer.address.toString, router.getPort("SHS"))(yt)
           log.info("Tcp proxy port addresses updated")
         }
+
+        val historyWebUiUrl = s"${historyServer.webUiUrl.getScheme}://$historyServerAddress"
+        publishWebUi(yt, "History Web UI", historyWebUiUrl)
 
         checkPeriodically(historyServer.isAlive(processCheckRetries))
         log.error("Shutdown SHS")

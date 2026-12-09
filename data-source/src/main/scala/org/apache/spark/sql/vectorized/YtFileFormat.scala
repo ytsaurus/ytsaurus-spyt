@@ -100,16 +100,7 @@ class YtFileFormat extends FileFormat with DataSourceRegister with StreamSourceP
             )
             val iter = new RecordReaderIterator(ytVectorizedReader)
             Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => iter.close()))
-            if (!returnBatch) {
-              val unsafeProjection = if (arrowEnabledValue) {
-                ColumnarBatchRowUtils.unsafeProjection(requiredSchema)
-              } else {
-                UnsafeProjection.create(requiredSchema)
-              }
-              iter.asInstanceOf[Iterator[InternalRow]].map(unsafeProjection)
-            } else {
-              iter.asInstanceOf[Iterator[InternalRow]]
-            }
+            iter.asInstanceOf[Iterator[InternalRow]]
           } else {
             val tableIterator = YtReadingUtils.createRowBaseReader(split, None, requiredSchema, ytClientConf)
             val unsafeProjection = UnsafeProjection.create(requiredSchema)

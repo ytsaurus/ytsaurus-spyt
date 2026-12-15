@@ -1,7 +1,10 @@
+import logging
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
+from traceback import format_exception
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from requests.exceptions import HTTPError
@@ -261,6 +264,25 @@ def test_submit_master_response_handling(monkeypatch, side_effect, return_value,
     assert rest.submit.call_count == expected_calls
 
 
+@pytest.mark.parametrize("failure", [
+    {"success": False, "message": "token=test-secret"},
+    HTTPError("token=test-secret", response=SimpleNamespace(status_code=400, text="token=test-secret")),
+    RuntimeError("token=test-secret"),
+], ids=["rejected-response", "http-error", "retry-exhausted"])
+def test_submit_redacts_secrets_in_logs_and_traceback(caplog, monkeypatch, failure):
+    monkeypatch.setattr(logging.getLogger("spyt"), "propagate", True)
+    client, rest = _client()
+    rest.submit.side_effect = [RuntimeError("token=test-secret"), failure]
+    launcher = client.new_launcher().set_app_resource("yt:///app.py")
+    with pytest.raises(RuntimeError) as error:
+        client.submit(launcher, RetryConfig(retry_limit=1, retry_interval=timedelta(0)))
+
+    traceback = "".join(format_exception(type(error.value), error.value, error.value.__traceback__))
+    assert "test-secret" not in caplog.text + traceback
+    assert "token=***" in caplog.text
+    assert "token=***" in str(error.value)
+
+
 def test_task_proxy_rest_discovery_and_authentication():
     from spyt.task_proxy import TaskProxyInfo
     from spyt.utils import SparkDiscovery
@@ -329,19 +351,24 @@ def test_task_proxy_rest_rejects_redirects():
     response.json.assert_not_called()
 
 
+@pytest.mark.parametrize("rest_url", [None, "https://proxy.example.test/tasks/id/op-1/master/rest"])
 @pytest.mark.parametrize("state,exit_code", [("FINISHED", 0), ("FAILED", 1)])
-def test_raw_submit_uses_python_task_proxy_client(tmp_path, state, exit_code):
+def test_raw_submit_uses_python_rest_client(tmp_path, monkeypatch, rest_url, state, exit_code):
     from spyt.standalone import raw_submit
     from spyt.task_proxy import TaskProxyInfo
 
-    rest_url = "https://proxy.example.test/tasks/id/op-1/master/rest"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text("print('hello')\n", encoding="utf-8")
+    (tmp_path / "lib.zip").touch()
     submission_id_file = tmp_path / "submission-id"
     yt_client = MagicMock()
     endpoints = RestClusterEndpoints("internal:7077", "internal:6066", "2.13.0")
     with patch.object(TaskProxyInfo, "master_rest_url", return_value=rest_url), \
          patch.object(RestClusterEndpoints, "discover", return_value=endpoints), \
          patch("spyt.standalone.check_permission", return_value={"action": "allow"}), \
-         patch("spyt.submit.upload_local_files", return_value=["yt:///tmp/app.py", "", "", "yt:///tmp/lib.zip"]), \
+         patch("spyt.utils.get_spyt_conf_dir", return_value=str(tmp_path)), \
+         patch("spyt.utils.upload_file_to_cache", side_effect=["//tmp/app", "//tmp/lib"]) as upload, \
+         patch("spyt.utils.cypress_copy") as copy, \
          patch("spyt.standalone.subprocess.call") as spark_submit, \
          patch("spyt.submit.call_get_proxy_address_url", return_value="test-proxy"), \
          patch("spyt.submit.get_user_name", return_value="alice"), \
@@ -355,17 +382,27 @@ def test_raw_submit_uses_python_task_proxy_client(tmp_path, state, exit_code):
         ]
 
         assert raw_submit("//disc", str(tmp_path / "no-spark"), [
-            "--deploy-mode=cluster", "--name", "proxy-smoke", "--executor-memory", "1g",
+            "--deploy-mode=cluster", "--conf", "spark.app.name=proxy-smoke",
+            "--conf", "spark.executor.memory=1g",
             "--conf", f"spark.rest.client.submissionIdFile={submission_id_file}",
             "--py-files", "local:/lib.zip", "local:/app.py", "--input", "sample",
         ], python_version="3.13", client=yt_client) == exit_code
 
     spark_submit.assert_not_called()
+    assert [Path(upload_call.args[0]).resolve() for upload_call in upload.call_args_list] == [
+        tmp_path / "app.py", tmp_path / "lib.zip",
+    ]
+    assert [upload_call.kwargs for upload_call in upload.call_args_list] == [{"client": yt_client}] * 2
+    assert copy.call_args_list == [
+        call("//tmp/app", "//tmp/app.py", ignore_existing=True, client=yt_client),
+        call("//tmp/lib", "//tmp/lib.zip", ignore_existing=True, client=yt_client),
+    ]
     assert submission_id_file.read_text() == "d1"
     submit, status = session.return_value.request.call_args_list
-    assert submit.args == ("POST", f"{rest_url}/v1/submissions/submit")
-    assert status.args == ("GET", f"{rest_url}/v1/submissions/status/d1")
-    assert submit.kwargs["headers"]["Authorization"] == "OAuth test-token"
+    base_url = rest_url or "http://internal:6066"
+    assert submit.args == ("POST", f"{base_url}/v1/submissions/submit")
+    assert status.args == ("GET", f"{base_url}/v1/submissions/status/d1")
+    assert submit.kwargs["headers"].get("Authorization") == ("OAuth test-token" if rest_url else None)
     body = submit.kwargs["json"]
     assert body["action"] == "SpytSubmitRequest"
     assert body["appResource"] == "yt:///tmp/app.py"
@@ -374,3 +411,48 @@ def test_raw_submit_uses_python_task_proxy_client(tmp_path, state, exit_code):
     assert body["sparkProperties"]["spark.executor.memory"] == "1g"
     assert body["sparkProperties"]["spark.pyspark.python"] == "python3.13"
     assert body["sparkProperties"]["spark.submit.pyFiles"] == "yt:///tmp/lib.zip"
+
+
+def test_rest_submit_options_and_properties(tmp_path):
+    from spyt.submit import rest_submit
+
+    properties = tmp_path / "spark.conf"
+    properties.write_text("spark.driver.memory=1g\nspark.jars.packages=example:library:1.0\n", encoding="utf-8")
+    submitter, rest = _client()
+    rest.submit.return_value = {"success": True, "submissionId": "d1"}
+    with patch("spyt.submit.SparkSubmissionClient", return_value=submitter), \
+         patch("spyt.submit.call_get_proxy_address_url", return_value="test-proxy"), \
+         patch("spyt.submit.get_user_name", return_value="alice"), \
+         patch("spyt.submit.get_token", return_value="t0k"):
+        assert rest_submit("//disc", [
+            "--deploy-mode=cluster", "--properties-file", str(properties),
+            "-c", "spark.driver.memory=2g",
+            "-c", "spark.driver.extraJavaOptions=-Dexample.option=value",
+            "-c", "spark.driver.supervise=true",
+            "-c", "spark.archives=yt:///archive.zip#data",
+            "-c", "spark.rest.client.awaitTermination.enabled=false",
+            "yt:///app.py", "--input", "//tmp/input",
+        ], None, False, MagicMock()) == 0
+
+    body = rest.submit.call_args.args[0]
+    conf = body["sparkProperties"]
+    assert conf["spark.driver.memory"] == "2g"
+    assert conf["spark.jars.packages"] == "example:library:1.0"
+    assert conf["spark.driver.extraJavaOptions"] == "-Dexample.option=value"
+    assert conf["spark.driver.supervise"] == "true"
+    assert conf["spark.archives"] == "yt:///archive.zip#data"
+    assert body["appArgs"] == ["--input", "//tmp/input"]
+
+
+@pytest.mark.parametrize("spark_args,use_rest", [
+    (["--driver-memory", "2g", "yt:///app.py"], False),
+    (["--proxy-user", "alice", "yt:///app.py"], False),
+    (["-c", "spark.driver.memory=2g", "yt:///app.py"], True),
+    (["yt:///app.py", "--driver-memory", "2g"], True),
+])
+def test_rest_submit_routes_options(tmp_path, spark_args, use_rest):
+    from spyt.submit import _parse_submit_args, _supports_rest_submit
+
+    with patch("spyt.utils.get_spyt_conf_dir", return_value=str(tmp_path)), patch.dict("os.environ", {}, clear=True):
+        parsed_args = _parse_submit_args(["--deploy-mode=cluster"] + spark_args)
+    assert _supports_rest_submit(*parsed_args) is use_rest

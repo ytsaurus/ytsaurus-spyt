@@ -151,15 +151,14 @@ def raw_submit(discovery_path, spark_home, spark_args,
         raise RuntimeError(
             'No permission for reading cluster, actual permission status is ' + str(permission_status))
     discovery = SparkDiscovery(discovery_path=discovery_path)
-    cluster_mode = "--deploy-mode=cluster" in spark_args or any(
-        flag == "--deploy-mode" and value == "cluster" for flag, value in zip(spark_args, spark_args[1:])
-    )
-    if PACKAGE_VARIANT == "main-2-11" and cluster_mode:
-        rest_url = TaskProxyInfo.master_rest_url(discovery, client)
-        if rest_url:
-            from .submit import rest_submit
-            return rest_submit(discovery_path, spark_args, python_version, local_files, client, rest_url)
+    if PACKAGE_VARIANT == "main-2-11":
+        from .submit import _parse_submit_args, _supports_rest_submit, rest_submit
+        parsed_args = _parse_submit_args(spark_args, python_version)
+        if _supports_rest_submit(*parsed_args):
+            return rest_submit(discovery_path, spark_args, python_version, local_files, client,
+                               parsed_args=parsed_args)
 
+    # TODO. Code below is required for backward compatibility. Need to clear once main-2-11 will be removed
     task_proxy = TaskProxyInfo.maybe_task_proxy(discovery, client)
 
     cluster_conf = read_cluster_conf(str(discovery.conf()), client)

@@ -268,7 +268,9 @@ def test_standalone_history_task_proxy_configuration(mock_spec_cluster, base_url
         hs_config=HistoryServerConfig(),
     )
 
-    history = builder.build()["tasks"]["history"]
+    spec = builder.build()
+    assert spec["annotations"]["is_spark"] is True
+    history = spec["tasks"]["history"]
     environment = history["environment"]
     if base_url is None:
         assert "SPYT_TASK_PROXY_BASE_DOMAIN" not in environment
@@ -309,14 +311,21 @@ def test_standalone_task_specs_docker_image(mock_spec_cluster, monkeypatch, dock
 
 def _build_connect_server_spec(yt_client, pool=None, alias=None,
                                title="Spark connect driver test", spark_conf=None,
-                               fail_on_job_restart=False, docker_image=None):
+                               fail_on_job_restart=False, docker_image=None, settings_hash=None):
     enablers = SpytEnablers(enable_profiling=False)
     params = CommonConnectParams(spark_conf=spark_conf or {})
     builder = build_spark_connect_server_spec(
         client=yt_client, config=_init_config(), enablers=enablers, java_home="/opt/jdk", prefer_ipv6=False,
         pool=pool, alias=alias, title=title, extra_files=[], params=params,
-        settings_hash=None, fail_on_job_restart=fail_on_job_restart, docker_image=docker_image)
+        settings_hash=settings_hash, fail_on_job_restart=fail_on_job_restart, docker_image=docker_image)
     return builder.build()
+
+
+@pytest.mark.parametrize("settings_hash", [None, "test-hash"])
+def test_connect_server_spec_annotations(mock_spec_cluster, settings_hash):
+    annotations = _build_connect_server_spec(None, settings_hash=settings_hash)["annotations"]
+    assert annotations["is_spark"] is True
+    assert annotations.get("settings_hash") == settings_hash
 
 
 @pytest.mark.parametrize("docker_image", [None, "registry.example.org/spark:custom"])

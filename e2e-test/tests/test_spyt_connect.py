@@ -75,6 +75,7 @@ def test_connect_server_task_proxy(connect_server_spec_client, monkeypatch, prox
     )
     task = spec["tasks"]["driver"]
 
+    assert spec["annotations"]["is_spark"] is True
     if not (proxy_installed and ui_enabled and enable_task_proxy):
         assert "task_proxy" not in spec["annotations"]
         assert "spark.ytsaurus.driver.taskProxy.baseDomain" not in task["command"]

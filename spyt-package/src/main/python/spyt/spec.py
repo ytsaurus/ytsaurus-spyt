@@ -476,10 +476,6 @@ def build_spark_operation_spec(config: dict, client: YtClient,
     if common_config.enablers.enable_task_proxy and common_config.task_proxy_base_url:
         environment["SPYT_TASK_PROXY_BASE_DOMAIN"] = urlsplit(common_config.task_proxy_base_url).netloc
     if common_config.enablers.enable_task_proxy:
-        if job_types == ["history"]:
-            # The legacy is_spark discovery mode requires a master.
-            operation_spec["annotations"] = operation_spec["annotations"].copy()
-            operation_spec["annotations"].pop("is_spark", None)
         operation_spec["annotations"]["task_proxy"] = {
             "enabled": True,
             "tasks_info": {}
@@ -613,6 +609,7 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
 
     operation_spec = {
         "title": title,
+        "annotations": {"is_spark": True},
         "fail_on_job_restart": fail_on_job_restart,
         "issue_temporary_token": True,
         "temporary_token_environment_variable_name": "YT_TOKEN",
@@ -620,11 +617,9 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
     if docker_auth is not None:
         operation_spec["secure_vault"] = {"docker_auth": docker_auth}
     if settings_hash:
-        operation_spec.setdefault("annotations", {}).update({
-            "settings_hash": settings_hash,
-        })
+        operation_spec["annotations"]["settings_hash"] = settings_hash
     if task_proxy_base_domain is not None:
-        operation_spec.setdefault("annotations", {})["task_proxy"] = {
+        operation_spec["annotations"]["task_proxy"] = {
             "enabled": True,
             "tasks_info": {"driver": {"ui": {"protocol": "http", "port_index": 0}}},
         }

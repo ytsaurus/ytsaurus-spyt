@@ -143,6 +143,21 @@ def test_connect_server_spec_executor_docker_image(connect_server_spec_client, d
     assert spark_conf == {key: executor_image}
 
 
+def test_connect_server_secure_vault_token(connect_server_spec_client, monkeypatch):
+    monkeypatch.setattr(spyt_spec, "get_token", lambda client: "test-token")
+    docker_auth = {"username": "registry-user", "password": "registry-password"}
+    default = start_connect_server(connect_server_spec_client, docker_auth=docker_auth)
+    spec = start_connect_server(connect_server_spec_client, docker_auth=docker_auth, issue_temporary_token=False)
+
+    assert default["issue_temporary_token"]
+    assert default["temporary_token_environment_variable_name"] == "YT_TOKEN"
+    assert default["secure_vault"] == {"docker_auth": docker_auth}
+    assert not spec["issue_temporary_token"]
+    assert "temporary_token_environment_variable_name" not in spec
+    assert spec["secure_vault"] == {"YT_TOKEN": "test-token", "docker_auth": docker_auth}
+    assert spec["annotations"]["settings_hash"] != default["annotations"]["settings_hash"]
+
+
 def test_connect_server_spec_docker_auth_in_secure_vault(connect_server_spec_client, monkeypatch):
     docker_auth = {"username": "registry-user", "password": "registry-password"}
     docker_image = "registry.example.org/spark:custom"

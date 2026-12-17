@@ -553,7 +553,8 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
                                     jars: Optional[List[str]] = None,
                                     docker_image: Optional[str] = None,
                                     docker_auth: Optional[dict] = None,
-                                    task_proxy_base_domain: Optional[str] = None):
+                                    task_proxy_base_domain: Optional[str] = None,
+                                    issue_temporary_token: bool = True):
     rpc_job_proxy = parse_bool(params.spark_conf.get("spark.ytsaurus.rpc.job.proxy.enabled", "true"))
     memory_limit = parse_memory(params.driver_memory)
     if rpc_job_proxy:
@@ -611,11 +612,14 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
         "title": title,
         "annotations": {"is_spark": True},
         "fail_on_job_restart": fail_on_job_restart,
-        "issue_temporary_token": True,
-        "temporary_token_environment_variable_name": "YT_TOKEN",
+        "issue_temporary_token": issue_temporary_token,
     }
+    if issue_temporary_token:
+        operation_spec["temporary_token_environment_variable_name"] = "YT_TOKEN"
+    else:
+        operation_spec["secure_vault"] = {"YT_TOKEN": get_token(client=client)}
     if docker_auth is not None:
-        operation_spec["secure_vault"] = {"docker_auth": docker_auth}
+        operation_spec.setdefault("secure_vault", {})["docker_auth"] = docker_auth
     if settings_hash:
         operation_spec["annotations"]["settings_hash"] = settings_hash
     if task_proxy_base_domain is not None:

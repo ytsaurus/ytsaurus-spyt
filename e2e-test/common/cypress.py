@@ -26,6 +26,7 @@ def set_spark_conf(options, yt_client):
 
 def set_python_path(python_path, yt_client):
     set_spark_conf({'spark.pyspark.python': python_path}, yt_client)
+    yt_client.set("//home/spark/conf/global/environment/PYSPARK_PYTHON", python_path)
 
 
 def set_java_home(java_home, yt_client):

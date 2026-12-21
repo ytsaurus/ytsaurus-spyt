@@ -3,20 +3,24 @@ from utils import upload_file,get_executors_operation_id
 from spyt.standalone import find_spark_cluster
 from pyspark.sql.functions import rand
 
-input_config_with_tvm = {"spark.ytsaurus.logs.export.enabled": "true",
-                         "spark.ytsaurus.driver.operation.parameters" : "{secure_vault={tvm_logs=\"secret\"}}",
-                         "spark.ytsaurus.executor.operation.parameters" : "{secure_vault={tvm_logs=\"secret\"}}"}
+tvm_client = {"spark.ytsaurus.monium.tvm.clientId": "12345"}
+input_config = {**tvm_client, "spark.ytsaurus.logs.export.enabled": "true"}
+cluster_config = {**tvm_client, "enable_monium_logs_export": True}
+
+
+def input_config_with_tvm(task):
+    return {**input_config, f"spark.ytsaurus.{task}.operation.parameters": '{secure_vault={tvm_logs="secret"}}'}
+
 
 @pytest.mark.yandex_internal
-@pytest.mark.parametrize("spyt_cluster", [{"tvm_secret": "secret",
-                                           "enable_monium_logs_export" : "True"}], indirect=True)
+@pytest.mark.parametrize("spyt_cluster", [{**cluster_config, "tvm_secret": "secret"}], indirect=True)
 def test_logs_export_for_standalone_cluster_with_tvm(yt_client, spyt_cluster):
     cluster_info = find_spark_cluster(spyt_cluster.discovery_path, yt_client)
 
     assert_logs(yt_client=yt_client, op_id=cluster_info.operation_id)
 
 @pytest.mark.yandex_internal
-@pytest.mark.parametrize("spyt_cluster", [{"enable_monium_logs_export" : "True"}], indirect=True)
+@pytest.mark.parametrize("spyt_cluster", [cluster_config.copy()], indirect=True)
 def test_logs_export_for_standalone_cluster_no_tvm(yt_client, spyt_cluster):
     cluster_info = find_spark_cluster(spyt_cluster.discovery_path, yt_client)
 
@@ -24,7 +28,7 @@ def test_logs_export_for_standalone_cluster_no_tvm(yt_client, spyt_cluster):
 
 @pytest.mark.yandex_internal
 def test_logs_export_for_direct_submit_cluster_mode_with_tvm(yt_client, tmp_dir, direct_submitter):
-    config = input_config_with_tvm
+    config = input_config_with_tvm("driver")
     op_id = spark_job_for_cluster(yt_client, tmp_dir, direct_submitter, config)
     executor_op_id = get_executors_operation_id(yt_client, op_id, retries=80)
 
@@ -33,22 +37,21 @@ def test_logs_export_for_direct_submit_cluster_mode_with_tvm(yt_client, tmp_dir,
 
 @pytest.mark.yandex_internal
 def test_logs_export_for_direct_submit_cluster_mode_no_tvm(yt_client, tmp_dir, direct_submitter):
-    config = {"spark.ytsaurus.logs.export.enabled": "true"}
-    op_id = spark_job_for_cluster(yt_client, tmp_dir, direct_submitter, config)
+    op_id = spark_job_for_cluster(yt_client, tmp_dir, direct_submitter, input_config.copy())
     executor_op_id = get_executors_operation_id(yt_client, op_id, retries=80)
 
     assert_no_logs(yt_client, op_id)
     assert_no_logs(yt_client, executor_op_id)
 
 @pytest.mark.yandex_internal
-@pytest.mark.parametrize("direct_session", [input_config_with_tvm], indirect=True)
+@pytest.mark.parametrize("direct_session", [input_config_with_tvm("executor")], indirect=True)
 def test_logs_export_for_direct_submit_client_mode_with_tvm(yt_client, direct_session):
     op_id = spark_job_for_client(direct_session)
 
     assert_logs(yt_client, op_id)
 
 @pytest.mark.yandex_internal
-@pytest.mark.parametrize("direct_session", [{"spark.ytsaurus.logs.export.enabled": "true"}], indirect=True)
+@pytest.mark.parametrize("direct_session", [input_config.copy()], indirect=True)
 def test_logs_export_for_direct_submit_client_mode_no_tvm(yt_client, direct_session):
     op_id = spark_job_for_client(direct_session)
 

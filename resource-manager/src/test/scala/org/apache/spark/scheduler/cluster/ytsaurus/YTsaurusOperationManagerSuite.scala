@@ -6,10 +6,11 @@ import org.apache.spark.deploy.ytsaurus.Config._
 import org.apache.spark.internal.config.{ARCHIVES, DRIVER_HOST_ADDRESS, DRIVER_PORT, FILES, JARS, SUBMIT_PYTHON_FILES}
 import org.apache.spark.launcher.SparkLauncher
 import org.apache.spark.resource.ResourceProfile
-import org.apache.spark.scheduler.cluster.ytsaurus.YTsaurusOperationManager.{ApplicationFile, DRIVER_TASK, EXECUTOR_APP_ID_ENV, EXECUTOR_TASK}
+import org.apache.spark.scheduler.cluster.ytsaurus.YTsaurusOperationManager._
 import org.apache.spark.{SparkConf, SparkFunSuite}
 import org.scalatest.{BeforeAndAfter, BeforeAndAfterEach}
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.prop.TableDrivenPropertyChecks.{Table, forAll}
 import tech.ytsaurus.client.operations.Spec
 import tech.ytsaurus.ysontree._
 
@@ -307,15 +308,6 @@ class YTsaurusOperationManagerSuite extends SparkFunSuite with BeforeAndAfterEac
     executorSpec.getAdditionalSpecParameters.get("annotations").asMap().get("is_spark") shouldBe YTree.booleanNode(true)
   }
 
-  test("createSpec should work") {
-    val conf = createBaseSparkConf()
-
-    val execOpParams = opManagerStub.executorParams(conf, "appId", testResourceProfile, 5)
-    opManagerStub.createSpec(conf, "executor", execOpParams).getAdditionalSpecParameters.get("secure_vault").asMap() shouldBe Map(
-      "YT_TOKEN" -> YTree.stringNode("testToken")
-    ).asJava
-  }
-
   test("It should be possible to set secure vault") {
     val conf = createBaseSparkConf()
       .set("spark.ytsaurus.executor.operation.parameters", "{secure_vault={docker_auth=docker_auth}}")
@@ -344,6 +336,61 @@ class YTsaurusOperationManagerSuite extends SparkFunSuite with BeforeAndAfterEac
     val driverParams = opManagerStub.driverParams(conf, baseDriverArgs)
     opManagerStub.createSpec(conf, "driver", driverParams).getAdditionalSpecParameters.get("alias") shouldBe(
       YTree.stringNode("test_alias"))
+  }
+
+  test("Pass the Monium project and TVM client ID to Unified Agent") {
+    val project = "test-project"
+    val clientId = "12345"
+    val conf = createBaseSparkConf()
+      .set(YTSAURUS_LOGS_EXPORT_ENABLED, true)
+      .set(YTSAURUS_MONIUM_PROJECT, project)
+      .set(YTSAURUS_MONIUM_TVM_CLIENT_ID, clientId)
+      .set("spark.ytsaurus.driver.operation.parameters", s"{secure_vault={$TVM_LOGS_KEY=test-secret}}")
+    val driver = opManagerStub.driverParams(conf, baseDriverArgs)
+    opManagerStub.createSpec(conf, DRIVER_TASK, driver)
+    val env = driver.taskSpec.prepare(YTree.builder(), null, null).build().mapNode().getMap("environment")
+
+    env.getString("SPYT_MONIUM_PROJECT") shouldBe project
+    env.getString("SPYT_MONIUM_TVM_CLIENT_ID") shouldBe clientId
+    env.getString("ENABLE_MONIUM_LOGS_EXPORT") shouldBe "true"
+  }
+
+  test("Executors inherit the driver's TVM secret only when log export is enabled") {
+    val driverSecret = "driver-secret"
+    val driverVaultEnv = Map("YT_SECURE_VAULT_tvm_logs" -> driverSecret, "YT_SECURE_VAULT_other" -> "other")
+    val baseVault = Map("YT_TOKEN" -> YTree.stringNode("testToken"))
+    val cases = Table(
+      ("logsEnabled", "expectedVault"),
+      (false, baseVault),
+      (true, baseVault + (TVM_LOGS_KEY -> YTree.stringNode(driverSecret)))
+    )
+
+    forAll(cases) { (logsEnabled, expectedVault) =>
+      val manager = YTsaurusOperationManagerStub()
+      val conf = createBaseSparkConf()
+      if (logsEnabled) {
+        conf.set(YTSAURUS_LOGS_EXPORT_ENABLED, true).set(YTSAURUS_MONIUM_TVM_CLIENT_ID, "12345")
+      }
+      val executor = manager.executorParams(conf, "appId", testResourceProfile, 1)
+      val spec = manager.createSpec(conf, EXECUTOR_TASK, executor, driverVaultEnv)
+      spec.getAdditionalSpecParameters.get("secure_vault").asMap() shouldBe expectedVault.asJava
+
+      val task = executor.taskSpec.prepare(YTree.builder(), null, null).build().mapNode()
+      val env = task.getMap("environment")
+      env.getStringO("ENABLE_MONIUM_LOGS_EXPORT").orElse("false") shouldBe logsEnabled.toString
+      task.toString should not include driverSecret
+    }
+  }
+
+  test("TVM log export requires a client ID even with an explicit secret") {
+    val conf = createBaseSparkConf()
+      .set(YTSAURUS_LOGS_EXPORT_ENABLED, true)
+      .set("spark.ytsaurus.executor.operation.parameters", s"{secure_vault={$TVM_LOGS_KEY=test-secret}}")
+    val executor = opManagerStub.executorParams(conf, "appId", testResourceProfile, 1)
+    val error = intercept[IllegalArgumentException] {
+      opManagerStub.createSpec(conf, EXECUTOR_TASK, executor)
+    }
+    error.getMessage should include (YTSAURUS_MONIUM_TVM_CLIENT_ID.key)
   }
 
   test("SPARK_USER environment variable should be set in a driver task spec") {

@@ -54,7 +54,7 @@ private[spark] class YTsaurusOperationManager(
       conf.set(TASK_PROXY_BASE_DOMAIN, config.getString("base_domain"))
     }
     val opParams = driverParams(conf, appArgs)
-    val operation = startVanillaOperation(conf, DRIVER_TASK, opParams)
+    val operation = startVanillaOperation(createSpec(conf, DRIVER_TASK, opParams))
     conf.set(Config.DRIVER_OPERATION_ID, operation.id.toString)
     logInfo(s"Driver operation ID: ${operation.id}")
     operation
@@ -67,8 +67,9 @@ private[spark] class YTsaurusOperationManager(
     logDebug(s"[AppId: $appId] Requesting executors")
     val opParams = executorParams(sc.conf, appId, resourceProfile, numExecutors)
     logDebug(s"[AppId: $appId] Executor parameters ")
+    val jobSpec = createSpec(sc.conf, EXECUTOR_TASK, opParams)
     val operation = YtUtils.runWithRetry(
-      () => startVanillaOperation(sc.conf, EXECUTOR_TASK, opParams),
+      () => startVanillaOperation(jobSpec),
       maxRetries = sc.conf.get(EXECUTOR_OPERATION_START_MAX_RETRIES))
     logDebug(s"[AppId: $appId] Vanilla operation has been successfully started")
     sc.conf.set(Config.EXECUTOR_OPERATION_ID, operation.id.toString)
@@ -106,17 +107,15 @@ private[spark] class YTsaurusOperationManager(
     ytClient.close()
   }
 
-  private def startVanillaOperation(conf: SparkConf,
-                                    taskName: String,
-                                    opParams: OperationParameters): YTsaurusOperation = {
-    val jobSpec = createSpec(conf, taskName, opParams)
+  private def startVanillaOperation(jobSpec: VanillaSpec): YTsaurusOperation = {
     val operationSpec = VanillaOperation.builder().setSpec(jobSpec).build()
     val runningOperation = ytClient.startVanilla(operationSpec).get()
     val operationId = runningOperation.getId
     YTsaurusOperation(operationId)
   }
 
-  private[ytsaurus] def createSpec(conf: SparkConf, taskName: String, opParams: OperationParameters): VanillaSpec = {
+  private[ytsaurus] def createSpec(conf: SparkConf, taskName: String, opParams: OperationParameters,
+                                   processEnv: Map[String, String] = sys.env): VanillaSpec = {
     val opSpecBuilder: VanillaSpec.BuilderBase[_] = VanillaSpec.builder()
     opSpecBuilder.setTask(taskName, opParams.taskSpec)
 
@@ -127,18 +126,28 @@ private[spark] class YTsaurusOperationManager(
     val secureVaultMap = secureVault.mapNode().asMap()
     secureVaultMap.putIfAbsent("YT_TOKEN", YTree.stringNode(token))
     if (conf.get(YTSAURUS_DOCKER_IMAGE).isDefined && !secureVaultMap.containsKey("docker_auth")) {
-      getDockerAuth(sys.env).foreach(secureVaultMap.put("docker_auth", _))
+      getDockerAuth(processEnv).foreach(secureVaultMap.put("docker_auth", _))
     }
     opParams.secrets.foreach { case (key, value) =>
       secureVaultMap.put(key, YTree.stringNode(value))
     }
 
-    if(conf.get(Config.YTSAURUS_LOGS_EXPORT_ENABLED)) {
-      logDebug(s"Initializing YT logs environment")
-      if (!secureVaultMap.containsKey("tvm_logs")) {
-        logError(s"Unable to start logs export for $taskName: tvm secret is not set")
-      } else {
+    if (conf.get(YTSAURUS_LOGS_EXPORT_ENABLED)) {
+      logDebug("Initializing YT logs environment")
+      val clientId = conf.get(YTSAURUS_MONIUM_TVM_CLIENT_ID).filter(_.nonEmpty).getOrElse {
+        throw new IllegalArgumentException(s"${YTSAURUS_MONIUM_TVM_CLIENT_ID.key} is required for TVM log export.")
+      }
+      if (taskName == EXECUTOR_TASK) {
+        processEnv.get(s"YT_SECURE_VAULT_$TVM_LOGS_KEY").filter(_.nonEmpty).foreach { secret =>
+          secureVaultMap.put(TVM_LOGS_KEY, YTree.stringNode(secret))
+        }
+      }
+      val secret = Option(secureVaultMap.get(TVM_LOGS_KEY))
+      if (secret.exists(node => node.isStringNode && node.stringValue().nonEmpty)) {
+        environment.put("SPYT_MONIUM_TVM_CLIENT_ID", YTree.stringNode(clientId))
         enrichLogsEnvironment(conf, environment)
+      } else {
+        logError(s"Skipping log export for $taskName: missing TVM secret in secure_vault.$TVM_LOGS_KEY")
       }
     }
 
@@ -359,6 +368,10 @@ private[spark] class YTsaurusOperationManager(
     }
     taskParameters.foreach { case (key, value) =>
       specBuilder.key(key).value(value)
+    }
+
+    conf.get(YTSAURUS_MONIUM_PROJECT).foreach { project =>
+      environment.put("SPYT_MONIUM_PROJECT", YTree.stringNode(project))
     }
 
     specBuilder
@@ -796,6 +809,7 @@ private[spark] object YTsaurusOperationManager extends Logging {
   // the executor was launched for
   val EXECUTOR_APP_ID_ATTRIBUTE = "SPYT_APP_ID"
   val EXECUTOR_APP_ID_ENV = s"SPARK_EXECUTOR_ATTRIBUTE_$EXECUTOR_APP_ID_ATTRIBUTE"
+  val TVM_LOGS_KEY = "tvm_logs"
 
   val MIB: Long = 1L << 20
 

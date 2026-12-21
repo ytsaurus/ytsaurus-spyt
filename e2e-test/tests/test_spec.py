@@ -219,14 +219,22 @@ def test_yt_metrics_annotations(yt_client):
 
 def test_secure_vault_keeps_custom_keys_with_logs_export(yt_client):
     enablers = SpytEnablers(enable_profiling=False, enable_monium_logs_export=True)
-    config_patch = {"operation_spec": {"secure_vault": {"key1": "secret1", "key2": "secret2"}}}
-    spec = _build_operation_spec(yt_client, enablers=enablers, tvm_secret="tvm_secret", config_patch=config_patch)
+    secret = "test-secret"
+    config_patch = {
+        "spark_conf": {"spark.ytsaurus.monium.project": "test-project", "spark.ytsaurus.monium.tvm.clientId": 12345},
+        "operation_spec": {"secure_vault": {"key1": "secret1", "key2": "secret2"}},
+    }
+    spec = _build_operation_spec(yt_client, enablers=enablers, tvm_secret=secret, config_patch=config_patch)
 
-    actual_section = spec["secure_vault"]
-    expected_section = {"key1": "secret1", "key2": "secret2", "tvm_logs": "tvm_secret"}
-
-    assert update(actual_section, expected_section) == actual_section, \
-        f"{update(actual_section, expected_section)} != {actual_section}"
+    vault = spec["secure_vault"]
+    assert vault["key1"] == "secret1"
+    assert vault["key2"] == "secret2"
+    assert vault["tvm_logs"] == secret
+    assert secret not in str(spec["tasks"])
+    env = spec["tasks"]["workers"]["environment"]
+    assert env["SPYT_MONIUM_PROJECT"] == "test-project"
+    assert env["SPYT_MONIUM_TVM_CLIENT_ID"] == "12345"
+    assert env["ENABLE_MONIUM_LOGS_EXPORT"] == "true"
 
 
 def test_spark_operation_spec_builder(yt_client):
@@ -246,6 +254,23 @@ def mock_spec_cluster(monkeypatch):
     monkeypatch.setattr(spyt_spec, "get_token", lambda **kwargs: "token")
     monkeypatch.setattr(spyt_spec, "call_get_proxy_address_url", lambda **kwargs: "proxy.example.org")
     monkeypatch.setattr(spyt_spec, "get_scala_version", lambda: "2.13")
+
+
+def test_standalone_monium_requires_tvm_client_id(mock_spec_cluster):
+    enablers = SpytEnablers(enable_monium_logs_export=True)
+    with pytest.raises(ValueError) as error:
+        _build_operation_spec(None, enablers=enablers, tvm_secret="secret")
+    assert "spark.ytsaurus.monium.tvm.clientId" in str(error.value)
+
+
+def test_standalone_missing_tvm_secret_keeps_metrics(mock_spec_cluster):
+    enablers = SpytEnablers(enable_monium_logs_export=True, enable_yt_metrics=True)
+    patch = {"spark_conf": {"spark.ytsaurus.monium.tvm.clientId": "12345"}}
+    spec = _build_operation_spec(None, enablers=enablers, config_patch=patch)
+    env = spec["tasks"]["workers"]["environment"]
+    assert "ENABLE_MONIUM_LOGS_EXPORT" not in env
+    assert env["SPARK_YT_METRICS_ENABLED"] == "true"
+    assert "YT_AGENT_STATUS_PORT" in env
 
 
 def test_standalone_docker_auth_in_secure_vault(mock_spec_cluster):
@@ -361,6 +386,18 @@ def test_connect_server_spec_shuffle_service_enabled(yt_client):
     driver_task = _build_connect_server_spec(yt_client, spark_conf=spark_conf)["tasks"]["driver"]
 
     assert driver_task["enable_shuffle_service_in_job_proxy"] is True
+
+
+@pytest.mark.parametrize("key,env_name,value", [
+    ("spark.ytsaurus.monium.project", "SPYT_MONIUM_PROJECT", "test-project"),
+    ("spark.ytsaurus.monium.tvm.clientId", "SPYT_MONIUM_TVM_CLIENT_ID", 12345),
+])
+def test_connect_server_monium_settings(mock_spec_cluster, key, env_name, value):
+    driver = _build_connect_server_spec(None, spark_conf={key: value})["tasks"]["driver"]
+
+    assert driver["environment"][env_name] == str(value)
+    assert "ENABLE_MONIUM_LOGS_EXPORT" not in driver["environment"]
+    assert f"--conf {key}={value}" in driver["command"]
 
 
 def test_connect_server_spec_pool(yt_client):

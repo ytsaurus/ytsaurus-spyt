@@ -5,6 +5,7 @@ import os
 import socket
 import sys
 import time
+from copy import copy
 from functools import reduce
 from typing import List, Optional
 from spyt.dependency_utils import require_yt_client
@@ -23,6 +24,25 @@ from .spec import build_spark_connect_server_spec, CommonConnectParams  # noqa: 
 from .task_proxy import TaskProxyInfo  # noqa: E402
 from .utils import parse_bool, SparkDiscovery  # noqa: E402
 from .version import __scala_version__ as default_spyt_version  # noqa: E402
+
+
+def _validate_operation_parameters(spark_conf: dict, key: str):
+    params = spark_conf.get(key)
+    if not params:
+        return
+    if isinstance(params, str):
+        params = params.encode("utf-8")
+    if isinstance(params, bytes):
+        try:
+            params = yson.loads(params)
+        except yson.YsonError:
+            # YSON errors include the input, which may contain credentials.
+            raise ValueError(f"Invalid YSON in {key}.") from None
+    if not isinstance(params, dict):
+        raise ValueError(f"{key} must be a YSON map.")
+    if "secure_vault" in params:
+        raise ValueError(f"secure_vault in {key} would be exposed in spark-submit arguments. "
+                         "Pass tvm_secret or docker_auth directly to start_connect_server.")
 
 
 def _connect_server_settings_hash(settings: dict) -> str:
@@ -52,7 +72,7 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                          jars: Optional[List[str]] = None, driver_memory_overhead: str = "1G",
                          plugins: Optional[List[str]] = None, docker_image: Optional[str] = None,
                          docker_auth: Optional[dict] = None, enable_task_proxy: bool = True,
-                         issue_temporary_token: bool = True, **kwargs):
+                         issue_temporary_token: bool = True, tvm_secret: Optional[str] = None, **kwargs):
     """Start a Connect server, defaulting to the installed SPYT and PySpark versions.
 
     files and jars accept YT paths (//...) or yt:/// URIs without commas for spark-submit.
@@ -62,6 +82,10 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
     docker_image sets the image for the Connect server and its executors, overriding
     spark.ytsaurus.docker.image in spark_conf.
     docker_auth supplies username and password through the YTsaurus secure vault.
+    For driver and executor logs, set spark.ytsaurus.logs.export.enabled and spark.ytsaurus.monium.tvm.clientId
+    in spark_conf and pass tvm_secret separately. The driver forwards it to the executor operation's secure vault.
+    Start a new server after rotating tvm_secret. Server reuse only checks whether a secret was supplied.
+    For application metrics, set spark.ytsaurus.metrics.enabled and spark.metrics.conf.*.sink.solomon.app_alias.
     Set issue_temporary_token to False to pass the client token through the YTsaurus secure vault.
     enable_task_proxy publishes the Spark UI through the task proxy when installed.
     With the embedded RPC proxy enabled, driver_memory_overhead
@@ -88,6 +112,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
         plugin_files.extend(plugin_conf.get("file_paths", []))
         plugin_spark_conf = merge_plugin_spark_conf(plugin_spark_conf, plugin_conf.get("spark_conf", {}))
     params.spark_conf = merge_plugin_spark_conf(params.spark_conf, plugin_spark_conf, params.spark_conf)
+    for task in ("driver", "executor"):
+        _validate_operation_parameters(params.spark_conf, f"spark.ytsaurus.{task}.operation.parameters")
     if docker_image is not None:
         params.spark_conf["spark.ytsaurus.docker.image"] = docker_image
     extra_files = []
@@ -105,8 +131,15 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
         python_executable = python_executable or f"python{sys.version_info.major}.{sys.version_info.minor}"
         params.spark_conf["spark.ytsaurus.python.executable"] = python_executable
 
-    enable_squashfs = parse_bool(params.spark_conf.get("spark.ytsaurus.squashfs.enabled"))
-    enablers = enablers or SpytEnablers(enable_squashfs=enable_squashfs)
+    if enablers is None:
+        enable_squashfs = parse_bool(params.spark_conf.get(SpytEnablers.SQUASHFS_KEY))
+        enablers = SpytEnablers(enable_squashfs=enable_squashfs, enable_yt_metrics=False)
+    else:
+        enablers = copy(enablers)
+    if SpytEnablers.YT_LOGS_KEY in params.spark_conf:
+        enablers.enable_monium_logs_export = parse_bool(str(params.spark_conf[SpytEnablers.YT_LOGS_KEY]))
+    if SpytEnablers.YT_METRICS_KEY in params.spark_conf:
+        enablers.enable_yt_metrics = parse_bool(str(params.spark_conf[SpytEnablers.YT_METRICS_KEY]))
     enablers.apply_config(version_config)
 
     user = get_user_name(client=client)
@@ -140,6 +173,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
     }
     if not issue_temporary_token:
         settings["issue_temporary_token"] = False
+    if enablers.enable_monium_logs_export:
+        settings["has_tvm_secret"] = bool(tvm_secret)
     if docker_image is not None:
         settings["docker_image"] = docker_image
     if task_proxy_base_domain is not None:
@@ -156,7 +191,7 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                                            spark_version=spark_version, files=files, jars=jars,
                                            docker_image=docker_image, docker_auth=docker_auth,
                                            task_proxy_base_domain=task_proxy_base_domain,
-                                           issue_temporary_token=issue_temporary_token)
+                                           issue_temporary_token=issue_temporary_token, tvm_secret=tvm_secret)
     return run_operation(spec, sync=False, client=client)
 
 

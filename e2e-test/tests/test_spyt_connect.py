@@ -1006,6 +1006,7 @@ def test_web_ui_endpoint(yt_client):
             timeout -= 1
 
         assert web_ui_endpoint, "Web UI endpoint not set in Spark Connect driver operation"
+        assert web_ui_endpoint.attributes.get("_type_tag") == "url"
     finally:
         yt_client.complete_operation(operation.id)
 

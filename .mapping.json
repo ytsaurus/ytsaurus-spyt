@@ -674,7 +674,6 @@
   "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/HistoryServerLauncher.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/HistoryServerLauncher.scala",
   "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/MasterLauncher.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/MasterLauncher.scala",
   "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/Service.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/Service.scala",
-  "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/SidecarLauncher.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/SidecarLauncher.scala",
   "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/SparkLauncher.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/SparkLauncher.scala",
   "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/SparkStateService.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/SparkStateService.scala",
   "spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/VanillaLauncher.scala":"yt/spark/spark-over-yt/spark-cluster/src/main/scala/tech/ytsaurus/spark/launcher/VanillaLauncher.scala",

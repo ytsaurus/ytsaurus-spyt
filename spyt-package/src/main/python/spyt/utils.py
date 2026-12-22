@@ -11,8 +11,9 @@ from spyt.dependency_utils import require_yt_client
 require_yt_client()
 
 from yt.wrapper import YPath  # noqa: E402
-from yt.wrapper.cypress_commands import list as yt_list, create, exists  # noqa: E402
+from yt.wrapper.cypress_commands import list as yt_list, copy as cypress_copy, create, exists  # noqa: E402
 from yt.wrapper.errors import YtHttpResponseError  # noqa: E402
+from yt.wrapper.file_commands import upload_file_to_cache  # noqa: E402
 from yt.wrapper.http_helpers import get_user_name, get_token  # noqa: E402
 from yt.wrapper.operation_commands import get_operation_url  # noqa: E402
 from yt.yson.convert import yson_to_json  # noqa: E402
@@ -202,6 +203,40 @@ def format_memory(memory_bytes):
     if memory_bytes % units["kb"] == 0:
         return "{}K".format(memory_bytes // units["kb"])
     return "{}B".format(memory_bytes)
+
+
+def upload_local_files(spark_args, client):
+    """Upload local Spark resources to YTsaurus and return rewritten arguments."""
+    remote_paths = {}
+    new_spark_args = []
+    # Matches "FS:/..." path sequence
+    local_files_pattern = "[A-Za-z0-9]+:/[^,]+(,[A-Za-z0-9]+:/[^,]+)*"
+    for spark_arg in spark_args:
+        is_file_list = re.fullmatch(local_files_pattern, spark_arg)
+        if not is_file_list:
+            new_spark_args.append(spark_arg)
+            continue
+        file_list = spark_arg.split(",")
+        new_file_list = []
+        for single_file in file_list:
+            if single_file.startswith('local:/'):
+                local_file_path = single_file[7:]  # Drops prefix
+                if local_file_path not in remote_paths:
+                    _, file_extension = os.path.splitext(local_file_path)
+                    destination = upload_file_to_cache(local_file_path, client=client)
+                    destination_ext = "{}{}".format(destination, file_extension)
+                    if file_extension != "":
+                        cypress_copy(destination, destination_ext, ignore_existing=True, client=client)
+                    else:
+                        logger.warning("%s has no extension. Usually such files are unacceptable")
+                    logger.info("%s has been uploaded to YT as %s", local_file_path, destination_ext)
+                    remote_paths[local_file_path] = "yt:/{}".format(destination_ext)
+                new_file_list.append(remote_paths[local_file_path])
+            else:
+                new_file_list.append(single_file)
+        new_spark_arg = ",".join(new_file_list)
+        new_spark_args.append(new_spark_arg)
+    return new_spark_args
 
 
 def get_spark_master(discovery, rest, yt_client=None, task_proxy=None):

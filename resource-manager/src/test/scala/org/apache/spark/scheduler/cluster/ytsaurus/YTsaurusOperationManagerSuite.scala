@@ -292,6 +292,21 @@ class YTsaurusOperationManagerSuite extends SparkFunSuite with BeforeAndAfterEac
     YTsaurusOperationManager.getDockerAuth(Map("YT_SECURE_VAULT" -> "{YT_TOKEN=testToken}")) shouldBe None
   }
 
+  test("Mark driver and executor operations as Spark with Task Proxy enabled and metrics disabled") {
+    val conf = createBaseSparkConf()
+      .set(YTSAURUS_METRICS_ENABLED, false)
+      .set(TASK_PROXY_BASE_DOMAIN, "proxy.example.test")
+    val driverParams = opManagerStub.driverParams(conf, baseDriverArgs)
+    val driverSpec = opManagerStub.createSpec(conf, DRIVER_TASK, driverParams)
+    val annotations = driverSpec.getAdditionalSpecParameters.get("annotations").asMap()
+    annotations.get("is_spark") shouldBe YTree.booleanNode(true)
+    annotations.get("task_proxy").mapNode().getBool("enabled") shouldBe true
+
+    val executorParams = opManagerStub.executorParams(conf, "appId", testResourceProfile, 5)
+    val executorSpec = opManagerStub.createSpec(conf, EXECUTOR_TASK, executorParams)
+    executorSpec.getAdditionalSpecParameters.get("annotations").asMap().get("is_spark") shouldBe YTree.booleanNode(true)
+  }
+
   test("createSpec should work") {
     val conf = createBaseSparkConf()
 

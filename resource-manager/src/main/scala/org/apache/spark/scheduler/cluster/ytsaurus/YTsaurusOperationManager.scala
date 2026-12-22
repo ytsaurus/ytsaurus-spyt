@@ -154,6 +154,8 @@ private[spark] class YTsaurusOperationManager(
     }
 
     val annotations = SpecificationUtils.getAnnotationsAsYTreeMapNode(conf, taskName)
+    annotations.asMap().putIfAbsent("is_spark", YTree.booleanNode(true))
+    val specAnnotationsNode = additionalSpecParameters.getOrElseUpdate("annotations", YTree.mapBuilder().buildMap())
     if (taskName == DRIVER_TASK && isDriverTaskProxyEnabled(conf)) {
       // The task proxy's legacy direct-submit discovery reads the UI link as a backend address.
       val title = additionalSpecParameters("title").stringValue()
@@ -162,14 +164,10 @@ private[spark] class YTsaurusOperationManager(
       }
       val taskProxy = YTreeTextSerializer.deserialize(
         "{enabled=%true;tasks_info={driver={ui={protocol=http;port_index=0}}}}")
-      val node = additionalSpecParameters.getOrElseUpdate("annotations", YTree.mapBuilder().buildMap())
-      node.mapNode().put("task_proxy", taskProxy)
+      specAnnotationsNode.mapNode().put("task_proxy", taskProxy)
     }
-    if (!annotations.isEmpty) {
-      val node = additionalSpecParameters.getOrElseUpdate("annotations", YTree.mapBuilder().buildMap())
-      if (node.isMapNode) {
-        annotations.asMap().forEach(node.mapNode().asMap().putIfAbsent)
-      }
+    if (specAnnotationsNode.isMapNode) {
+      annotations.asMap().forEach(specAnnotationsNode.mapNode().asMap().putIfAbsent)
     }
     conf.get(YTSAURUS_POOL).foreach(pool => additionalSpecParameters.getOrElseUpdate("pool", YTree.stringNode(pool)))
     opSpecBuilder.setAdditionalSpecParameters(additionalSpecParameters.asJava)
@@ -747,7 +745,6 @@ private[spark] object YTsaurusOperationManager extends Logging {
     val metricsAgentPullPort = conf.get(Config.YT_METRICS_AGENT_PULL_PORT).toString
     val appName = conf.get("spark.app.name")
 
-    conf.set(s"$SPYT_ANNOTATIONS.is_spark", "True")
     conf.set(s"$SPYT_ANNOTATIONS.solomon_resolver_tag", "spark")
     conf.set(s"$SPYT_ANNOTATIONS.solomon_resolver_ports", s"$metricsPullPort,$metricsAgentPullPort")
 

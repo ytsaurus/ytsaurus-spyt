@@ -17,7 +17,8 @@ import time
 import pytest
 from pyspark.sql import SparkSession
 import pyspark.sql.connect.functions as f
-from pyspark.sql.types import Row, StringType
+from pyspark.sql.types import IntegerType, Row, StringType, StructType
+from pyspark.sql.udtf import AnalyzeResult
 from spyt.types import UInt64Type
 from yt.wrapper import VanillaSpecBuilder
 import yt.yson as yt_yson
@@ -671,6 +672,31 @@ def test_idle_shutdown(yt_client):
     assert str(wait_for_operation(yt_client, operation.id)) == "completed"
     finish = time.time()
     assert finish - start > idle_timeout_seconds
+
+
+def test_idle_timeout_during_persist(spark_connect_session_factory):
+    idle_timeout_seconds = 15
+
+    # persist sends AnalyzePlan before any Spark job starts.
+    @f.udtf
+    class SlowAnalysis:
+        @staticmethod
+        def analyze():
+            # Allow for the server's 10-second idle check interval.
+            time.sleep(25)
+            return AnalyzeResult(schema=StructType().add("value", IntegerType()))
+
+        def eval(self):
+            yield (1,)
+
+    spark_conf = {"spark.ytsaurus.connect.idle.timeout": f"{idle_timeout_seconds}s"}
+    with spark_connect_session_factory(spark_conf=spark_conf) as spark:
+        spark.client.set_retry_policies([])
+        df = SlowAnalysis()
+        started = time.monotonic()
+        df.persist()
+        assert time.monotonic() - started > idle_timeout_seconds
+        assert spark.range(1).collect() == [Row(id=0)]
 
 
 def test_two_servers(yt_client):

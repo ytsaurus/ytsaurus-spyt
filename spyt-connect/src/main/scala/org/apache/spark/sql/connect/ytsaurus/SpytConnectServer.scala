@@ -14,6 +14,8 @@ import tech.ytsaurus.spyt.wrapper.client.YtClientProvider
 import tech.ytsaurus.ysontree.YTree
 
 import java.net.ServerSocket
+import java.util.concurrent.TimeUnit
+
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
@@ -38,9 +40,8 @@ object SpytConnectServer {
       sys.props.get(Config.YTSAURUS_CONNECT_FORWARD_METHODS.key),
       sys.props.get(Config.YTSAURUS_CONNECT_FORWARD_MIRROR_METHODS.key),
       forwardingEndpoint)
-    if (forwardingEndpoint.exists(_.nonEmpty)) {
-      registerForwardingInterceptor()
-    }
+    registerInterceptors(forwardingEndpoint.exists(_.nonEmpty))
+    val requestActivity = SpytConnectIdleInterceptor.activity
     val serverRunner: Runnable = () => {
       var exitCode = 1
       try {
@@ -72,7 +73,7 @@ object SpytConnectServer {
 
     val idleTimeout = sparkConf.get(Config.YTSAURUS_CONNECT_IDLE_TIMEOUT)
 
-    while (keepListening(idleTimeout) && serverThread.isAlive) {
+    while (serverThread.isAlive && !requestActivity.tryStopIfIdle(idleTimeout)(executionsAreIdle(idleTimeout))) {
       Thread.sleep(10000)
     }
 
@@ -96,13 +97,18 @@ object SpytConnectServer {
 
   private val MAX_PORT_RETRIES = 32
 
-  private def registerForwardingInterceptor(): Unit = {
+  private def registerInterceptors(forwardingEnabled: Boolean): Unit = {
     val key = CONNECT_GRPC_INTERCEPTOR_CLASSES.key
-    val interceptor = classOf[SpytConnectForwardingInterceptor].getName
+    val forwardingInterceptor = classOf[SpytConnectForwardingInterceptor].getName
+    val idleInterceptor = classOf[SpytConnectIdleInterceptor].getName
     val configured = sys.props.get(key).toSeq.flatMap(_.split(",")).map(_.trim).filter(_.nonEmpty)
-    if (!configured.contains(interceptor)) {
-      sys.props(key) = (configured :+ interceptor).mkString(",")
+    val interceptors = if (forwardingEnabled && !configured.contains(forwardingInterceptor)) {
+      configured :+ forwardingInterceptor
+    } else {
+      configured
     }
+    // gRPC invokes the last registered interceptor first, including on forwarded calls.
+    sys.props(key) = (interceptors.filterNot(_ == idleInterceptor) :+ idleInterceptor).mkString(",")
   }
 
   private def checkAndUpdateGrpcPort(): Unit = {
@@ -142,15 +148,14 @@ object SpytConnectServer {
     }
   }
 
-  private def keepListening(idleTimeout: Long): Boolean = SparkConnectService.listActiveExecutions match {
+  private def executionsAreIdle(idleTimeout: Long): Boolean = SparkConnectService.listActiveExecutions match {
     case Left(lastExecutionFinishTime) =>
-      val (currentTime, multiplier) = if (SparkVersionUtils.lessThan("4.0.0")) {
-        (System.currentTimeMillis(), 1L)
+      if (SparkVersionUtils.lessThan("4.0.0")) {
+        System.currentTimeMillis() - lastExecutionFinishTime > idleTimeout
       } else {
-        (System.nanoTime(), 1000000L)
+        System.nanoTime() - lastExecutionFinishTime > TimeUnit.MILLISECONDS.toNanos(idleTimeout)
       }
-      currentTime - lastExecutionFinishTime <= idleTimeout * multiplier
-    case _ => true
+    case Right(_) => false
   }
 
   private def getEndpoint: String = {

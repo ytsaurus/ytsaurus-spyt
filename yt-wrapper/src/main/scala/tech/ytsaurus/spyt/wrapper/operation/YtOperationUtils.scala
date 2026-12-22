@@ -3,7 +3,7 @@ package tech.ytsaurus.spyt.wrapper.operation
 import tech.ytsaurus.client.CompoundClient
 import tech.ytsaurus.client.request.{GetOperation, UpdateOperationParameters}
 import tech.ytsaurus.core.GUID
-import tech.ytsaurus.ysontree.YTree
+import tech.ytsaurus.ysontree.{YTree, YTreeMapNode}
 
 import java.util.concurrent.CompletableFuture
 
@@ -21,7 +21,23 @@ trait YtOperationUtils {
   )(implicit yt: CompoundClient): CompletableFuture[Void] = {
     val ysonDescription = YTree.mapBuilder()
     description.foreach { case (key, value) => ysonDescription.key(key).value(value) }
-    val annotations = YTree.mapBuilder().key("description").value(ysonDescription.buildMap()).buildMap()
+    updateOperationDescription(operationId, ysonDescription.buildMap())
+  }
+
+  def updateOperationDescriptionUrl(
+    operationId: GUID,
+    label: String,
+    url: String)(implicit yt: CompoundClient): CompletableFuture[Void] = {
+    val description = YTree.mapBuilder()
+      .key(label).beginAttributes().key("_type_tag").value("url").endAttributes().value(url)
+      .buildMap()
+    updateOperationDescription(operationId, description)
+  }
+
+  private def updateOperationDescription(
+    operationId: GUID,
+    description: YTreeMapNode)(implicit yt: CompoundClient): CompletableFuture[Void] = {
+    val annotations = YTree.mapBuilder().key("description").value(description).buildMap()
     val request = UpdateOperationParameters.builder().setOperationId(operationId).setAnnotations(annotations).build()
     yt.updateOperationParameters(request)
   }

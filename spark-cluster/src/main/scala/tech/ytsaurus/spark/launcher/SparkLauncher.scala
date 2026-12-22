@@ -89,7 +89,7 @@ trait SparkLauncher {
       }
       url.foreach { webUiUrl =>
         try {
-          YtWrapper.updateOperationDescription(GUID.valueOf(operationId), Map(label -> webUiUrl))(yt).join()
+          YtWrapper.updateOperationDescriptionUrl(GUID.valueOf(operationId), label, webUiUrl)(yt).join()
         } catch {
           case NonFatal(error) => log.warn(s"Failed to publish $label for operation $operationId at $webUiUrl", error)
         }

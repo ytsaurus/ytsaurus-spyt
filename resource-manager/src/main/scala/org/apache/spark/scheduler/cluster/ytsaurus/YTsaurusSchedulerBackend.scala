@@ -58,7 +58,7 @@ private[spark] class YTsaurusSchedulerBackend (
       internalWebUiUrl
     }
     val operation = YTsaurusOperation(GUID.valueOf(ytOperationId))
-    operationManager.setOperationDescription(operation, Map(YTsaurusOperationManager.WEB_UI_KEY -> webUiUrl))
+    operationManager.setOperationWebUi(operation, webUiUrl)
   }
 
   override def start(): Unit = {

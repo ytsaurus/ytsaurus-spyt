@@ -92,6 +92,10 @@ private[spark] class YTsaurusOperationManager(
     YtWrapper.updateOperationDescription(operation.id, description)(ytClient)
   }
 
+  def setOperationWebUi(operation: YTsaurusOperation, url: String): Unit = {
+    YtWrapper.updateOperationDescriptionUrl(operation.id, WEB_UI_KEY, url)(ytClient)
+  }
+
   def stopExecutors(sc: SparkContext): Unit = {
     sc.conf.getOption(Config.EXECUTOR_OPERATION_ID).foreach { opId =>
       val operation = YTsaurusOperation(GUID.valueOf(opId))

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -eo pipefail
 
 script_name=$0
 
@@ -7,6 +8,7 @@ build_output=../../../spyt-package/build/output
 publish_scripts=../publisher
 image_cr="ghcr.io/"
 spark_version=""
+docker_image_tag=""
 
 print_usage() {
     cat <<EOF
@@ -16,15 +18,16 @@ Usage: $script_name [-h|--help]
                     [--spyt-version spyt_version]
                     [--spark-version spark_version]
                     [--image-cr image_cr]
+                    [--image image]
 
   --build-output: Path to built spyt components (default: $build_output)
   --publish-scripts: Path to spyt publish scripts (default: $publish_scripts)
   --spyt-version: Spyt version
   --spark-version: Spark version (e.g., 3.5.9) to include as an archive. Requires Spark 3.4.0 or newer. (Optional)
   --image-cr: Image container registry (default: $image_cr)
+  --image: Full image name with a tag. Overrides the registry and the generated tag.
 
 EOF
-    exit 0
 }
 
 # Parse options
@@ -47,13 +50,22 @@ while [[ $# -gt 0 ]]; do
         spark_version="$2";
         shift 2
         ;;
+        --image-cr)
+        image_cr="$2"
+        shift 2
+        ;;
+        --image)
+        docker_image_tag="${2:?--image requires an image name with a tag}"
+        shift 2
+        ;;
         -h|--help)
         print_usage
-        shift
+        exit 0
         ;;
         *)  # unknown option
-        echo "Unknown argument $1"
-        print_usage
+        echo "Unknown argument $1" >&2
+        print_usage >&2
+        exit 1
         ;;
     esac
 done
@@ -73,12 +85,14 @@ else
     echo "Spark archive download: SKIPPED"
 fi
 
-docker_image_tag="${image_cr}ytsaurus/spyt:${spyt_version}${spark_version:+-pyspark-$spark_version}"
+if [[ -z "$docker_image_tag" ]]; then
+    docker_image_tag="${image_cr}ytsaurus/spyt:${spyt_version}${spark_version:+-pyspark-$spark_version}"
+fi
 
-mkdir data
-cp -rL $build_output/* data/
-mkdir scripts
-cp -rL $publish_scripts/* scripts/
+mkdir data scripts
+trap 'rm -rf data scripts' EXIT
+cp -rL "$build_output"/* data/
+cp -rL "$publish_scripts"/* scripts/
 
 docker build \
     --network=host \
@@ -87,6 +101,3 @@ docker build \
     --build-arg PUBLISH_SCRIPTS_PATH=scripts \
     --build-arg SPARK_VERSION="$spark_version" \
     .
-
-rm -rf data
-rm -rf scripts

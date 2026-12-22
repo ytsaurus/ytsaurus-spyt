@@ -49,6 +49,10 @@ private[spark] class YTsaurusOperationManager(
   import YTsaurusOperationManager._
 
   def startDriver(conf: SparkConf, appArgs: ApplicationArguments): YTsaurusOperation = {
+    if (ytClient.existsNode(TASK_PROXY_CONFIG_PATH).join()) {
+      val config = ytClient.getNode(TASK_PROXY_CONFIG_PATH).join().mapNode()
+      conf.set(TASK_PROXY_BASE_DOMAIN, config.getString("base_domain"))
+    }
     val opParams = driverParams(conf, appArgs)
     val operation = startVanillaOperation(conf, DRIVER_TASK, opParams)
     conf.set(Config.DRIVER_OPERATION_ID, operation.id.toString)
@@ -160,6 +164,17 @@ private[spark] class YTsaurusOperationManager(
     }
 
     val annotations = SpecificationUtils.getAnnotationsAsYTreeMapNode(conf, taskName)
+    if (taskName == DRIVER_TASK && isDriverTaskProxyEnabled(conf)) {
+      // The task proxy's legacy direct-submit discovery reads the UI link as a backend address.
+      val title = additionalSpecParameters("title").stringValue()
+      if (title.startsWith("Spark driver for")) {
+        additionalSpecParameters.update("title", YTree.stringNode(title.replaceFirst("Spark driver for", "Spark driver")))
+      }
+      val taskProxy = YTreeTextSerializer.deserialize(
+        "{enabled=%true;tasks_info={driver={ui={protocol=http;port_index=0}}}}")
+      val node = additionalSpecParameters.getOrElseUpdate("annotations", YTree.mapBuilder().buildMap())
+      node.mapNode().put("task_proxy", taskProxy)
+    }
     if (!annotations.isEmpty) {
       val node = additionalSpecParameters.getOrElseUpdate("annotations", YTree.mapBuilder().buildMap())
       if (node.isMapNode) {
@@ -345,12 +360,17 @@ private[spark] class YTsaurusOperationManager(
 
 
   private def setCommonSpecParams(specBuilder: YTreeBuilder, conf: SparkConf, taskName: String): YTreeBuilder = {
-    if (conf.contains(s"spark.ytsaurus.$taskName.task.parameters")) {
-      val customParametersString = conf.get(s"spark.ytsaurus.$taskName.task.parameters")
-      val customParameters = YTreeTextSerializer.deserialize(customParametersString).asMap().asScala
-      customParameters.foreach { case (key, value) =>
-        specBuilder.key(key).value(value)
-      }
+    val customParameters = conf.getOption(s"spark.ytsaurus.$taskName.task.parameters")
+      .map(value => YTreeTextSerializer.deserialize(value).asMap().asScala.toMap)
+      .getOrElse(Map.empty)
+    val taskParameters = if (taskName == DRIVER_TASK && isDriverTaskProxyEnabled(conf)) {
+      val portCount = customParameters.get("port_count").map(_.intValue()).getOrElse(0)
+      customParameters.updated("port_count", YTree.integerNode(math.max(1, portCount)))
+    } else {
+      customParameters
+    }
+    taskParameters.foreach { case (key, value) =>
+      specBuilder.key(key).value(value)
     }
 
     specBuilder
@@ -796,6 +816,19 @@ private[spark] object YTsaurusOperationManager extends Logging {
   val EXECUTOR_TASK = "executor"
 
   private val finalStates = Set("completed", "failed", "aborted", "lost")
+
+  private val TASK_PROXY_CONFIG_PATH = "//sys/task_proxies/config"
+
+  private def isDriverTaskProxyEnabled(conf: SparkConf): Boolean = {
+    conf.contains(TASK_PROXY_BASE_DOMAIN) && conf.getBoolean("spark.ui.enabled", true)
+  }
+
+  def driverTaskProxyPath(conf: SparkConf, operationId: String): String = {
+    val operationRoute = conf.get(YTSAURUS_SPARK_DRIVER_OPERATION_ALIAS)
+      .map(alias => s"alias/${alias.stripPrefix("*")}")
+      .getOrElse(s"id/$operationId")
+    s"/tasks/$operationRoute/driver/ui"
+  }
 
   val WEB_UI_KEY = "Web UI"
   private val WEB_UI_PATH = List("runtime_parameters", "annotations", "description", WEB_UI_KEY)

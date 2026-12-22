@@ -20,6 +20,7 @@ import yt.yson as yson  # noqa: E402
 from .conf import merge_plugin_spark_conf, read_global_conf, read_plugin_conf, read_remote_conf, \
     spark_version as default_spark_version  # noqa: E402
 from .spec import build_spark_connect_server_spec, CommonConnectParams  # noqa: E402
+from .task_proxy import TaskProxyInfo  # noqa: E402
 from .utils import parse_bool, SparkDiscovery  # noqa: E402
 from .version import __scala_version__ as default_spyt_version  # noqa: E402
 
@@ -50,7 +51,7 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                          spark_version: str = None, files: Optional[List[str]] = None,
                          jars: Optional[List[str]] = None, driver_memory_overhead: str = "1G",
                          plugins: Optional[List[str]] = None, docker_image: Optional[str] = None,
-                         docker_auth: Optional[dict] = None, **kwargs):
+                         docker_auth: Optional[dict] = None, enable_task_proxy: bool = True, **kwargs):
     """Start a Connect server, defaulting to the installed SPYT and PySpark versions.
 
     files and jars accept YT paths (//...) or yt:/// URIs without commas for spark-submit.
@@ -60,6 +61,7 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
     docker_image sets the image for the Connect server and its executors, overriding
     spark.ytsaurus.docker.image in spark_conf.
     docker_auth supplies username and password through the YTsaurus secure vault.
+    enable_task_proxy publishes the Spark UI through the task proxy when installed.
     With the embedded RPC proxy enabled, driver_memory_overhead
     reserves an additional 1G by default in YT, without increasing the JVM heap.
     """
@@ -107,6 +109,13 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
 
     user = get_user_name(client=client)
     title = title or f"Spark connect driver for {user}"
+    task_proxy_base_domain = None
+    if (enable_task_proxy and parse_bool(params.spark_conf.get("spark.ui.enabled", "true"))
+            and client.exists(TaskProxyInfo.CONFIG)):
+        task_proxy_base_domain = TaskProxyInfo.get_base_domain(client)
+        if title.startswith("Spark driver for"):
+            title = title.replace("Spark driver for", "Spark driver", 1)
+
     settings = {
         "enablers": vars(enablers),
         "extra_files": extra_files,
@@ -129,6 +138,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
     }
     if docker_image is not None:
         settings["docker_image"] = docker_image
+    if task_proxy_base_domain is not None:
+        settings["task_proxy_base_domain"] = task_proxy_base_domain
     settings_hash = _connect_server_settings_hash(settings)
     if reuse_existing:
         operation = _find_existing_connect_server(client, user, title, settings_hash)
@@ -139,7 +150,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                                            prefer_ipv6, pool, operation_alias, title, extra_files + plugin_files,
                                            params, settings_hash, fail_on_job_restart,
                                            spark_version=spark_version, files=files, jars=jars,
-                                           docker_image=docker_image, docker_auth=docker_auth)
+                                           docker_image=docker_image, docker_auth=docker_auth,
+                                           task_proxy_base_domain=task_proxy_base_domain)
     return run_operation(spec, sync=False, client=client)
 
 

@@ -7,7 +7,7 @@ import org.apache.spark.resource.ResourceProfile
 import org.apache.spark.rpc.RpcCallContext
 import org.apache.spark.scheduler.cluster.CoarseGrainedClusterMessages.RegisterExecutor
 import org.apache.spark.scheduler.cluster.{CoarseGrainedSchedulerBackend, SchedulerBackendUtils}
-import org.apache.spark.scheduler.cluster.ytsaurus.YTsaurusOperationManager.EXECUTOR_APP_ID_ATTRIBUTE
+import org.apache.spark.scheduler.cluster.ytsaurus.YTsaurusOperationManager._
 import org.apache.spark.scheduler.{ExecutorDecommissionInfo, TaskSchedulerImpl}
 import org.apache.spark.util.Utils
 import tech.ytsaurus.client.CompoundClient
@@ -35,7 +35,10 @@ private[spark] class YTsaurusSchedulerBackend (
     internalWebUiUrl <- sc.uiWebUrl
     ytOperationId <- sys.env.get("YT_OPERATION_ID")
   } {
-    val webUiUrl = if (sc.conf.get(TCP_PROXY_ENABLED)) {
+    val webUiUrl = if (sc.conf.contains(TASK_PROXY_BASE_DOMAIN)) {
+      val domain = sc.conf.get(TASK_PROXY_BASE_DOMAIN)
+      s"https://$domain${driverTaskProxyPath(sc.conf, ytOperationId)}/jobs/"
+    } else if (sc.conf.get(TCP_PROXY_ENABLED)) {
       implicit val ytClient: CompoundClient = operationManager.ytClient
       val tcpRouterOpt = TcpProxyService(
         sc.conf.get(TCP_PROXY_ENABLED),

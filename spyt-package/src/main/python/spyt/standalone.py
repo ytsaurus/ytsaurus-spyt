@@ -514,10 +514,7 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
     task_proxy_base_url = None
     job_operation_id = "${YT_OPERATION_ID}"
     if enablers.enable_task_proxy:
-        task_proxy_config = yt_get("//sys/task_proxies/config", client=client)
-        base_domain = task_proxy_config.get("base_domain")
-        if not isinstance(base_domain, str) or not re.fullmatch(r"[a-zA-Z0-9.-]+", base_domain):
-            raise ValueError("Expected a base_domain hostname in //sys/task_proxies/config")
+        base_domain = TaskProxyInfo.get_base_domain(client)
         operation_alias = operation_alias or dynamic_config.get("operation_spec", {}).get("alias")
         if operation_alias and not re.fullmatch(r"\*[a-z0-9_]{1,30}", operation_alias):
             raise ValueError("Task proxy requires an operation alias matching '*[a-z0-9_]{1,30}'")

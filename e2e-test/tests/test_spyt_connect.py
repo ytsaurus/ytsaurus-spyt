@@ -47,10 +47,49 @@ def connect_server_spec_client(yt_client, monkeypatch):
     )
     monkeypatch.setattr(spyt_connect, "get_user_name", lambda client: "test-user")
     monkeypatch.setattr(spyt_spec, "get_user_name", lambda client: "test-user")
+    monkeypatch.setattr(yt_client, "exists", lambda path: False)
     monkeypatch.setattr(
         spyt_connect, "run_operation", lambda builder, sync, client: builder.build(),
     )
     return yt_client
+
+
+@pytest.mark.parametrize("proxy_installed,ui_enabled,enable_task_proxy,alias", [
+    (True, True, True, None),
+    (True, True, True, "*connect_alias"),
+    (False, True, True, None),
+    (True, False, True, None),
+    (True, True, False, None),
+])
+def test_connect_server_task_proxy(connect_server_spec_client, monkeypatch, proxy_installed,
+                                   ui_enabled, enable_task_proxy, alias):
+    client = connect_server_spec_client
+    config_path = "//sys/task_proxies/config"
+    monkeypatch.setattr(client, "exists", {config_path: proxy_installed}.__getitem__)
+    monkeypatch.setattr(client, "get", {config_path: {"base_domain": "proxy.example.test"}}.__getitem__)
+    spark_conf = {"spark.ui.enabled": str(ui_enabled).lower()}
+
+    spec = start_connect_server(
+        client, operation_alias=alias, spark_conf=spark_conf, enable_task_proxy=enable_task_proxy,
+    )
+    task = spec["tasks"]["driver"]
+
+    if not (proxy_installed and ui_enabled and enable_task_proxy):
+        assert "task_proxy" not in spec["annotations"]
+        assert "spark.ytsaurus.driver.taskProxy.baseDomain" not in task["command"]
+        return
+
+    assert spec["annotations"]["task_proxy"] == {
+        "enabled": True,
+        "tasks_info": {"driver": {"ui": {"protocol": "http", "port_index": 0}}},
+    }
+    assert task["port_count"] == 1
+    assert "spark.ytsaurus.driver.taskProxy.baseDomain=proxy.example.test" in task["command"]
+    assert 'spark.ui.port=$YT_PORT_0' in task["command"]
+    operation_route = "alias/connect_alias" if alias else 'id/"$YT_OPERATION_ID"'
+    assert f"spark.ui.proxyBase=/tasks/{operation_route}/driver/ui" in task["command"]
+    if alias:
+        assert f"spark.ytsaurus.driver.operation.alias={alias}" in shlex.split(task["command"])
 
 
 @pytest.mark.parametrize("spyt_override", [{}, {"spyt_version": None}, {"spyt_version": "2.11.0"}])

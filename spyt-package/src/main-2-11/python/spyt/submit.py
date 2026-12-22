@@ -1,10 +1,12 @@
 import argparse
+import json
 import logging
 import os
 import re
 import time
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from urllib.parse import unquote, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError, HTTPError, RequestException, Timeout
@@ -94,7 +96,7 @@ class SparkRestClient:
         if self.endpoints.task_proxy_url and 300 <= response.status_code < 400:
             raise HTTPError(f"Unexpected redirect from task proxy: HTTP {response.status_code}", response=response)
         if not response.ok:
-            logger.error("REST %s %s failed %s: %s", method, url, response.status_code,
+            logger.error("REST %s %s failed %s: %s", method, self._redact_secrets(url), response.status_code,
                          self._redact_secrets(response.text))
         response.raise_for_status()
         return response.json()
@@ -183,12 +185,12 @@ class SparkSubmissionClient(object):
                     raise _SubmitRejectedError(
                         "Submission rejected by master (status {}): {}".format(
                             resp.status_code, SparkRestClient._redact_secrets(resp.text))
-                    ) from e
+                    ) from None
                 raise
 
         def _on_retry(attempt, e, delay):
             logger.warning("Submit attempt %d failed: %s; retrying in %ss",
-                           attempt, e, delay)
+                           attempt, SparkRestClient._redact_secrets(str(e)), delay)
             if _is_discovery_error(e):
                 self._force_cluster_update()
 
@@ -204,13 +206,14 @@ class SparkSubmissionClient(object):
                 on_retry=_on_retry,
             )
         except _SubmitRejectedError as e:
-            raise RuntimeError(str(e)) from e.__cause__
+            raise RuntimeError(SparkRestClient._redact_secrets(str(e))) from None
         except Exception as e:
+            reason = SparkRestClient._redact_secrets(f"{type(e).__name__}: {e}")
             if not retry_config.enable_retry:
-                raise RuntimeError("Failed to submit job and retry is disabled") from e
+                raise RuntimeError(f"Failed to submit job and retry is disabled: {reason}") from None
             raise RuntimeError(
-                f"Failed to submit job and retry limit {retry_config.retry_limit} exceeded"
-            ) from e
+                f"Failed to submit job and retry limit {retry_config.retry_limit} exceeded: {reason}"
+            ) from None
 
     def kill(self, submission_id):
         try:
@@ -241,7 +244,8 @@ class SparkSubmissionClient(object):
         try:
             body = self._rest.status(submission_id)
         except (RequestException, ValueError) as e:
-            logger.warning("Failed to get status of submission %s: %s", submission_id, e)
+            logger.warning("Failed to get status of submission %s: %s",
+                           submission_id, SparkRestClient._redact_secrets(str(e)))
             if _is_discovery_error(e):
                 self._force_cluster_update()
             return SubmissionStatus.UNDEFINED
@@ -252,7 +256,7 @@ class SparkSubmissionClient(object):
             return SubmissionStatus.from_string(state_name)
         except StopIteration:
             logger.warning("Unknown driver state %r returned by master for %s",
-                           state_name, submission_id)
+                           SparkRestClient._redact_secrets(str(state_name)), submission_id)
             return SubmissionStatus.UNKNOWN
 
     def get_app_status(self, submission_id):
@@ -265,7 +269,8 @@ class SparkSubmissionClient(object):
                 return ApplicationStatus.UNKNOWN
             st_body = self._rest.app_status(app_id)
         except (RequestException, ValueError) as e:
-            logger.warning("Failed to get app status of submission %s: %s", submission_id, e)
+            logger.warning("Failed to get app status of submission %s: %s",
+                           submission_id, SparkRestClient._redact_secrets(str(e)))
             if _is_discovery_error(e):
                 self._force_cluster_update()
             return ApplicationStatus.UNDEFINED
@@ -276,7 +281,7 @@ class SparkSubmissionClient(object):
             return ApplicationStatus.from_string(state_name)
         except StopIteration:
             logger.warning("Unknown application state %r returned by master for %s",
-                           state_name, submission_id)
+                           SparkRestClient._redact_secrets(str(state_name)), submission_id)
             return ApplicationStatus.UNKNOWN
 
     def wait_final(self, app_id, ping_period=5, max_undefined_in_a_row=12):
@@ -322,7 +327,7 @@ class SparkSubmissionClient(object):
         try:
             self._discover_endpoints()
         except Exception as e:
-            logger.warning("Failed to refresh cluster endpoints: %s", e)
+            logger.warning("Failed to refresh cluster endpoints: %s", SparkRestClient._redact_secrets(str(e)))
 
     def _do_submit_attempt(self, launcher):
         conf = dict(launcher.conf)
@@ -349,13 +354,14 @@ class SparkSubmissionClient(object):
             "mainClass": launcher.main_class,
             "appArgs": list(launcher.app_args),
             "sparkProperties": conf,
-            "environmentVariables": {},
+            "environmentVariables": dict(launcher.environment),
             "clientSparkVersion": pyspark_version,
         }
 
         response = self._rest.submit(request_body)
         if not response.get("success"):
-            raise _SubmitRejectedError("Submission failed: {}".format(response))
+            raise _SubmitRejectedError("Submission failed: {}".format(
+                SparkRestClient._redact_secrets(json.dumps(response))))
         return response["submissionId"]
 
     def _safe_all_drivers(self, log_warning=False):
@@ -363,7 +369,7 @@ class SparkSubmissionClient(object):
             return self._rest.all_drivers()
         except Exception as e:
             if log_warning:
-                logger.warning("Failed to get list of drivers: %s", e)
+                logger.warning("Failed to get list of drivers: %s", SparkRestClient._redact_secrets(str(e)))
             return []
 
 
@@ -377,6 +383,7 @@ class SparkLauncher(object):
         self.files = []
         self.py_files = []
         self.app_args = []
+        self.environment = {}
 
     def set_app_resource(self, resource: str):
         self.app_resource = resource
@@ -416,39 +423,164 @@ class SparkLauncher(object):
         return self
 
 
-def rest_submit(discovery_path, spark_args, python_version, local_files, client, rest_url):
+def _submit_parser():
     parser = argparse.ArgumentParser(prog="spark-submit-yt", add_help=False, allow_abbrev=False)
-    parser.add_argument("--deploy-mode", choices=["cluster"], required=True)
-    parser.add_argument("--conf", action="append", default=[])
+    parser.add_argument("--deploy-mode", choices=["client", "cluster"])
+    parser.add_argument("--conf", "-c", action="append", default=[])
     parser.add_argument("--class", dest="main_class")
-    parser.add_argument("--name")
-    for option in ("jars", "files", "py-files", "driver-memory", "driver-cores", "executor-memory",
-                   "executor-cores", "total-executor-cores", "num-executors"):
-        parser.add_argument(f"--{option}")
-    parser.add_argument("resource")
+    parser.add_argument("--properties-file")
+    parser.add_argument("--py-files")
+    parser.add_argument("--help", "-h", action="store_true")
+    parser.add_argument("--version", action="store_true")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--kill")
+    actions.add_argument("--status")
+    parser.add_argument("resource", nargs="?")
     parser.add_argument("app_args", nargs=argparse.REMAINDER)
-    args = parser.parse_args(spark_args)
+    return parser
 
-    conf = {"spark.pyspark.python": f"python{python_version}"} if python_version else {}
+
+def _read_spark_properties(path):
+    """Read single-line UTF-8 properties without Java escaping or continuations."""
+    properties = {}
+    with open(path, encoding="utf-8") as source:
+        for number, line in enumerate(source, 1):
+            line = line.strip()
+            if not line or line.startswith(("#", "!")):
+                continue
+            if "\\" in line:
+                raise ValueError(f"Escapes and continuations are unsupported in properties file {path}:{number}")
+            entry = re.fullmatch(r"([^ \t\f=:]+)(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*)", line)
+            if entry is None:
+                raise ValueError(f"Expected a key and value separated by '=', ':' or whitespace in {path}:{number}")
+            key, value = entry.groups()
+            properties[key] = value
+    return properties
+
+
+def _parse_submit_args(spark_args, python_version=None):
+    from .utils import get_spyt_conf_dir
+
+    parser = _submit_parser()
+    args, unknown_args = parser.parse_known_args(spark_args)
+    # Leave unsupported options to Spark's JVM parser, preserving the original arguments.
+    args.requires_jvm = bool(unknown_args)
+    if args.requires_jvm or args.help or args.version:
+        return args, {}
+
+    conf = {}
+    if args.properties_file is None:
+        defaults = os.path.join(get_spyt_conf_dir(), "spark-defaults.conf")
+        if os.path.isfile(defaults):
+            conf.update(_read_spark_properties(defaults))
+    else:
+        conf.update(_read_spark_properties(args.properties_file))
+    if python_version:
+        conf["spark.pyspark.python"] = f"python{python_version}"
     for entry in args.conf:
         key, sep, value = entry.partition("=")
         if not sep or not key:
             parser.error("--conf requires a key=value argument")
         conf[key] = value
+    conf = {key: value for key, value in conf.items() if key.startswith("spark.")}
+    for key, variable in (("spark.submit.deployMode", "DEPLOY_MODE"), ("spark.remote", "SPARK_REMOTE")):
+        if variable in os.environ:
+            conf.setdefault(key, os.environ[variable])
+    if args.deploy_mode:
+        conf["spark.submit.deployMode"] = args.deploy_mode
+    if args.py_files is not None:
+        conf["spark.submit.pyFiles"] = args.py_files
+    return args, conf
 
-    for key, value in {
-        "spark.driver.memory": args.driver_memory,
-        "spark.driver.cores": args.driver_cores,
-        "spark.executor.memory": args.executor_memory,
-        "spark.executor.cores": args.executor_cores,
-        "spark.cores.max": args.total_executor_cores,
-        "spark.executor.instances": args.num_executors,
-    }.items():
-        if value is not None:
+
+def _supports_rest_submit(args, conf):
+    if args.requires_jvm:
+        return False
+    if args.help or args.version:
+        return True
+    # These options require the local JVM or select a different submission endpoint.
+    jvm_options = ("spark.master", "spark.remote", "spark.rest.master", "spark.kerberos.principal",
+                   "spark.kerberos.keytab", "spark.yarn.principal", "spark.yarn.keytab")
+    if any(conf.get(key) for key in jvm_options):
+        return False
+    if not parse_bool(conf.get("spark.master.rest.enabled", "true")):
+        return False
+    return bool(args.kill or args.status) or conf.get("spark.submit.deployMode", "client") == "cluster"
+
+
+def _upload_submit_resources(resource, conf, client):
+    keys = ("spark.jars", "spark.files", "spark.submit.pyFiles", "spark.archives")
+    resources = [resource] + [conf.get(key, "") for key in keys]
+    normalized = []
+    fragments = []
+    for value in resources:
+        paths = []
+        aliases = []
+        for path in value.split(",") if value else []:
+            parsed = urlsplit(path)
+            if path.startswith("local:/"):
+                local_path = path[len("local:/"):].partition("#")[0]
+            elif parsed.scheme in ("", "file", "local") and parsed.netloc in ("", "localhost"):
+                local_path = parsed.path
+            else:
+                paths.append(path)
+                aliases.append("")
+                continue
+            paths.append("local:/" + os.path.abspath(unquote(local_path)))
+            aliases.append(parsed.fragment)
+        normalized.append(",".join(paths))
+        fragments.append(aliases)
+    uploaded = upload_local_files(normalized, client)
+    rewritten = [",".join(path + ("#" + alias if alias else "")
+                          for path, alias in zip(value.split(","), aliases))
+                 for value, aliases in zip(uploaded, fragments)]
+    for key, value in zip(keys, rewritten[1:]):
+        if key in conf:
             conf[key] = value
+    return rewritten[0]
+
+
+def _submission_environment(conf, proxy, user, token):
+    version = tuple(int(part) for part in pyspark_version.split(".")[:2])
+    excluded = {"SPARK_ENV_LOADED", "SPARK_HOME", "SPARK_CONF_DIR"}
+    if version >= (4, 3):
+        excluded.update(("SPARK_LOCAL_IP", "SPARK_LOCAL_HOSTNAME"))
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in excluded and (key.startswith("SPARK_") or
+                                               (version < (4, 0) and key.startswith("MESOS_")))}
+    environment["SPARK_USER"] = user
+    environment["SPARK_YT_PROXY"] = proxy
+    if token:
+        environment["SPARK_YT_TOKEN"] = token
+    environment.update({key.upper().replace(".", "_"): str(value) for key, value in conf.items()
+                        if key.startswith(("spark.yt", "spark.hadoop.yt"))})
+    return environment
+
+
+def _write_submission_file(path, text):
+    with open(path, "x", encoding="utf-8") as output:
+        output.write(text)
+
+
+def rest_submit(discovery_path, spark_args, python_version, local_files, client, rest_url=None, parsed_args=None):
+    args, parsed_conf = parsed_args if parsed_args is not None else _parse_submit_args(spark_args, python_version)
+    if args.help:
+        _submit_parser().print_help()
+        return 0
+    if args.version:
+        print(f"Spark {pyspark_version}")
+        return 0
+    if not (args.resource or args.kill or args.status):
+        _submit_parser().error("An application resource is required")
+    conf = dict(parsed_conf)
 
     submission_id_file = conf.pop("spark.rest.client.submissionIdFile", None)
-    wait_for_completion = parse_bool(conf.pop("spark.standalone.submit.waitAppCompletion", "true"))
+    submission_error_file = conf.pop("spark.rest.client.submissionErrorFile", None)
+    wait_for_completion = parse_bool(conf.pop("spark.rest.client.awaitTermination.enabled",
+                                              conf.pop("spark.standalone.submit.waitAppCompletion", "true")))
+    interval = int(conf.pop("spark.rest.client.statusInterval", "5"))
+    if interval <= 0:
+        raise ValueError("spark.rest.client.statusInterval must be positive")
     submitter = SparkSubmissionClient(
         proxy=call_get_proxy_address_url(required=True, client=client),
         discovery_path=discovery_path,
@@ -457,27 +589,32 @@ def rest_submit(discovery_path, spark_args, python_version, local_files, client,
         yt_client=client,
         task_proxy_url=rest_url,
     )
-    launcher = (submitter.new_launcher()
-                .set_main_class(args.main_class)
-                .set_app_name(args.name)
-                .set_spark_conf(conf))
-    paths = [args.resource, args.jars or "", args.files or "", args.py_files or ""]
-    resource, jars, files, py_files = upload_local_files(paths, client) if local_files else paths
-    launcher.set_app_resource(resource).add_app_args(*args.app_args)
-    for paths, add in ((jars, launcher.add_jar), (files, launcher.add_file), (py_files, launcher.add_py_file)):
-        if paths:
-            for path in paths.split(","):
-                add(path)
-
-    logger.info("Submitting application through %s", rest_url)
-    submission_id = submitter.submit(launcher, RetryConfig(enable_retry=False))
-    logger.info("Submitted application as %s", submission_id)
-    if submission_id_file:
-        with open(submission_id_file, "x") as output:
-            output.write(submission_id)
-
-    if not wait_for_completion:
-        return 0
-    status = submitter.wait_final(submission_id)
-    logger.info("Driver %s finished with status %s", submission_id, status.value)
-    return 0 if status is SubmissionStatus.FINISHED else 1
+    try:
+        if args.kill:
+            return 0 if submitter.kill(args.kill) else 1
+        if args.status:
+            status = submitter.get_status(args.status)
+            logger.info("Driver %s has status %s", args.status, status.value)
+            return 1 if status in (SubmissionStatus.UNKNOWN, SubmissionStatus.UNDEFINED) else 0
+        logger.info("Submitting application through %s",
+                    SparkRestClient._redact_secrets(submitter._rest.endpoints.rest_base_url))
+        resource = _upload_submit_resources(args.resource, conf, client) if local_files else args.resource
+        launcher = (submitter.new_launcher().set_main_class(args.main_class)
+                    .set_app_name(conf.get("spark.app.name") or args.main_class)
+                    .set_app_resource(resource).set_spark_conf(conf).add_app_args(*args.app_args))
+        launcher.environment = _submission_environment(conf, submitter._proxy, submitter._user, submitter._token)
+        submission_id = submitter.submit(launcher, RetryConfig(enable_retry=False))
+        logger.info("Submitted application as %s", submission_id)
+        if submission_id_file:
+            _write_submission_file(submission_id_file, submission_id)
+        if not wait_for_completion:
+            return 0
+        status = submitter.wait_final(submission_id, ping_period=interval)
+        logger.info("Driver %s finished with status %s", submission_id, status.value)
+        if status is not SubmissionStatus.FINISHED and submission_error_file:
+            _write_submission_file(submission_error_file, f"Driver {submission_id} finished with status {status.value}")
+        return 0 if status is SubmissionStatus.FINISHED else 1
+    except Exception as error:
+        if submission_error_file:
+            _write_submission_file(submission_error_file, SparkRestClient._redact_secrets(str(error)))
+        raise

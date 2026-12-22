@@ -258,6 +258,26 @@ def test_standalone_docker_auth_in_secure_vault(mock_spec_cluster):
     assert "docker_auth" not in spec["tasks"]["workers"]
 
 
+@pytest.mark.parametrize("base_url", [None, "https://proxy.example.org/tasks/alias/my_operation"])
+def test_standalone_history_task_proxy_configuration(mock_spec_cluster, base_url):
+    enablers = SpytEnablers(enable_profiling=False, enable_yt_metrics=False, enable_task_proxy=True)
+    _, _, common_config = _build_configs(enablers=enablers)
+    common_config.task_proxy_base_url = base_url
+    builder = build_spark_operation_spec(
+        config=_init_config(), client=None, job_types=["history"], common_config=common_config,
+        hs_config=HistoryServerConfig(),
+    )
+
+    history = builder.build()["tasks"]["history"]
+    environment = history["environment"]
+    if base_url is None:
+        assert "SPYT_TASK_PROXY_BASE_DOMAIN" not in environment
+        assert "spark.ui.proxyBase" not in history["command"]
+    else:
+        assert environment["SPYT_TASK_PROXY_BASE_DOMAIN"] == "proxy.example.org"
+        assert "spark.ui.proxyBase=/tasks/alias/my_operation/history/ui" in history["command"]
+
+
 @pytest.mark.parametrize("docker_image", [None, "registry.example.org/spark:custom"])
 def test_standalone_task_specs_docker_image(mock_spec_cluster, monkeypatch, docker_image):
     monkeypatch.setenv("SPYT_DOCKER_AUTH", '{username="registry-user";password="registry-password"}')

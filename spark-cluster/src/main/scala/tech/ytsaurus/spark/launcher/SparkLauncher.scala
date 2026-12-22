@@ -6,7 +6,8 @@ import org.apache.spark.deploy.history.YtHistoryServer
 import org.apache.spark.deploy.master.YtMaster
 import org.slf4j.{Logger, LoggerFactory}
 import tech.ytsaurus.client.CompoundClient
-import tech.ytsaurus.spark.launcher.Service.{BasicService, MasterService}
+import tech.ytsaurus.core.GUID
+import tech.ytsaurus.spark.launcher.Service.MasterService
 import tech.ytsaurus.spyt.wrapper.Utils.{bashCommand, parseDuration, ytHostnameOrIpAddress}
 import tech.ytsaurus.spyt.wrapper.YtWrapper
 import tech.ytsaurus.spyt.wrapper.client.{YtClientConfiguration, YtClientProvider}
@@ -21,6 +22,7 @@ import scala.collection.mutable.ArrayBuffer
 import scala.io.Source
 import scala.sys.process._
 import scala.util.{Failure, Success, Try}
+import scala.util.control.NonFatal
 
 trait SparkLauncher {
   self: VanillaLauncher =>
@@ -75,6 +77,26 @@ trait SparkLauncher {
     }
   }
 
+  protected def publishWebUi(yt: CompoundClient, label: String, discoveryUrl: String): Unit = {
+    sys.env.get("YT_OPERATION_ID").foreach { operationId =>
+      val url = sys.env.get("SPYT_TASK_PROXY_BASE_DOMAIN") match {
+        case None => Some(discoveryUrl)
+        case Some(domain) if domain.nonEmpty =>
+          sparkSystemProperties.get("spark.ui.proxyBase")
+            .filter(_.startsWith("/"))
+            .map(path => s"https://$domain$path/")
+        case Some(_) => None
+      }
+      url.foreach { webUiUrl =>
+        try {
+          YtWrapper.updateOperationDescription(GUID.valueOf(operationId), Map(label -> webUiUrl))(yt).join()
+        } catch {
+          case NonFatal(error) => log.warn(s"Failed to publish $label for operation $operationId at $webUiUrl", error)
+        }
+      }
+    }
+  }
+
   def startMaster(reverseProxyUrl: Option[String]): MasterService = {
     log.info("Start Spark master")
     val config = SparkDaemonConfig.fromProperties("master", "512M")
@@ -121,7 +143,7 @@ trait SparkLauncher {
     BasicServiceWithUi("Worker", address.hostAndPort, address.webUiUri, thread)
   }
 
-  def startHistoryServer(path: String, memory: String, discoveryService: DiscoveryService): BasicService = {
+  def startHistoryServer(path: String, memory: String): BasicServiceWithUi = {
     val javaOpts = Seq(
       Some(profilingJavaOpt(27111)).filter(_ => isProfilingEnabled),
       Some(s"-Dspark.history.fs.logDirectory=$path")
@@ -134,7 +156,7 @@ trait SparkLauncher {
       systemProperties = javaOpts.flatten ++ commonJavaOpts
     )
     val address = readAddressOrDie("history", config.startTimeout, thread)
-    BasicService("Spark History Server", address.hostAndPort, thread)
+    BasicServiceWithUi("Spark History Server", address.hostAndPort, address.webUiUri, thread)
   }
 
   private def readAddressOrDie(name: String, timeout: Duration, thread: Thread): Address = {

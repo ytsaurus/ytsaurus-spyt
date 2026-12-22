@@ -271,6 +271,19 @@ def _validate_yql_udf(java_home, plugin_root):
         raise RuntimeError(f"YQL UDF requires Java 25, but cluster Java home is {java_home!r}")
 
 
+_JOB_OPERATION_ID = "${YT_OPERATION_ID}"
+
+
+def _task_proxy_base_url(enablers, operation_alias, dynamic_config, client):
+    if not enablers.enable_task_proxy:
+        return None
+    alias = operation_alias or dynamic_config.get("operation_spec", {}).get("alias")
+    if alias and not re.fullmatch(r"\*[a-z0-9_]{1,30}", alias):
+        raise ValueError("Task proxy requires an operation alias matching '*[a-z0-9_]{1,30}'")
+    operation_route = f"alias/{alias[1:]}" if alias else f"id/{_JOB_OPERATION_ID}"
+    return f"https://{TaskProxyInfo.get_base_domain(client)}/tasks/{operation_route}"
+
+
 def run_operation_wrapper(op_builder, address_path, client):
     op = None
     try:
@@ -313,6 +326,7 @@ def start_history_server(operation_title=None, operation_alias=None, discovery_p
                                              spark_discovery.base_discovery_path, client)
     _process_ipv6_preference(dynamic_config, enable_preference_ipv6, enablers)
     enablers.apply_config(dynamic_config)
+    task_proxy_base_url = _task_proxy_base_url(enablers, operation_alias, dynamic_config, client)
 
     spark_discovery.create(client)
 
@@ -320,7 +334,7 @@ def start_history_server(operation_title=None, operation_alias=None, discovery_p
         operation_title, operation_alias, pool, enable_tmpfs, network_project, enablers, preemption_mode,
         cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, False, tcp_proxy_range_start,
         tcp_proxy_range_size, enable_stderr_table, "shs", spark_discovery, None, cluster_java_home,
-        docker_image=docker_image
+        docker_image=docker_image, task_proxy_base_url=task_proxy_base_url
     )
     hs_config = HistoryServerConfig(
         history_server_memory_limit, history_server_cpu_limit, history_server_memory_overhead, shs_location,
@@ -511,15 +525,9 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
     enablers.apply_config(dynamic_config)
     dynamic_config['spark_conf'][SpytEnablers.TASK_PROXY_KEY] = str(enablers.enable_task_proxy or False).lower()
 
-    task_proxy_base_url = None
-    job_operation_id = "${YT_OPERATION_ID}"
     if enablers.enable_task_proxy:
-        base_domain = TaskProxyInfo.get_base_domain(client)
         operation_alias = operation_alias or dynamic_config.get("operation_spec", {}).get("alias")
-        if operation_alias and not re.fullmatch(r"\*[a-z0-9_]{1,30}", operation_alias):
-            raise ValueError("Task proxy requires an operation alias matching '*[a-z0-9_]{1,30}'")
-        operation_route = f"alias/{operation_alias[1:]}" if operation_alias else f"id/{job_operation_id}"
-        task_proxy_base_url = f"https://{base_domain}/tasks/{operation_route}"
+    task_proxy_base_url = _task_proxy_base_url(enablers, operation_alias, dynamic_config, client)
 
     current_operation_id = SparkDiscovery.getOption(spark_discovery.operation(), client=client)
     if current_operation_id is not None and get_operation_state(current_operation_id, client=client).is_running():
@@ -578,7 +586,7 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
         if task_proxy_base_url and not operation_alias:
             # Separate worker and driver jobs have their own YT_OPERATION_ID.
             args['common_config'] = dataclasses.replace(
-                common_config, task_proxy_base_url=task_proxy_base_url.replace(job_operation_id, str(op.id))
+                common_config, task_proxy_base_url=task_proxy_base_url.replace(_JOB_OPERATION_ID, str(op.id))
             )
 
         if enable_multi_operation_mode:

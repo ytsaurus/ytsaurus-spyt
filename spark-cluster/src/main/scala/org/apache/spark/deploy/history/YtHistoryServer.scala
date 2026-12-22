@@ -2,12 +2,12 @@ package org.apache.spark.deploy.history
 
 import org.apache.spark.deploy.history.HistoryServer.{createSecurityManager, initSecurity}
 import tech.ytsaurus.spyt.logging.Logging
-import org.apache.spark.internal.config.{ConfigBuilder, History}
+import org.apache.spark.internal.config.History
 import org.apache.spark.ui.JettyUtils
 import org.apache.spark.util.{ShutdownHookManager, Utils}
 import org.apache.spark.{SecurityManager, SparkConf}
 import tech.ytsaurus.spark.launcher.AddressUtils
-import tech.ytsaurus.spyt.{SparkAdapter, SparkVersionUtils}
+import tech.ytsaurus.spyt.{HostAndPort, SparkAdapter, SparkVersionUtils}
 
 class YtHistoryServer(conf: SparkConf,
                       provider: ApplicationHistoryProvider,
@@ -64,7 +64,9 @@ object YtHistoryServer extends Logging {
     val server = new YtHistoryServer(conf, provider, securityManager, port)
     server.bind()
     provider.start()
-    AddressUtils.writeAddressToFile("history", server.publicHostName, server.boundPort, None, None, None)
+    val address = HostAndPort(server.publicHostName, server.boundPort)
+    val webUiUrl = s"${server.scheme}$address"
+    AddressUtils.writeAddressToFile("history", address.host, address.port, None, Some(webUiUrl), None)
 
     ShutdownHookManager.addShutdownHook { () => server.stop() }
 

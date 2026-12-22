@@ -51,7 +51,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                          spark_version: str = None, files: Optional[List[str]] = None,
                          jars: Optional[List[str]] = None, driver_memory_overhead: str = "1G",
                          plugins: Optional[List[str]] = None, docker_image: Optional[str] = None,
-                         docker_auth: Optional[dict] = None, enable_task_proxy: bool = True, **kwargs):
+                         docker_auth: Optional[dict] = None, enable_task_proxy: bool = True,
+                         issue_temporary_token: bool = True, **kwargs):
     """Start a Connect server, defaulting to the installed SPYT and PySpark versions.
 
     files and jars accept YT paths (//...) or yt:/// URIs without commas for spark-submit.
@@ -61,6 +62,7 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
     docker_image sets the image for the Connect server and its executors, overriding
     spark.ytsaurus.docker.image in spark_conf.
     docker_auth supplies username and password through the YTsaurus secure vault.
+    Set issue_temporary_token to False to pass the client token through the YTsaurus secure vault.
     enable_task_proxy publishes the Spark UI through the task proxy when installed.
     With the embedded RPC proxy enabled, driver_memory_overhead
     reserves an additional 1G by default in YT, without increasing the JVM heap.
@@ -136,6 +138,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
         "title": title,
         "user": user,
     }
+    if not issue_temporary_token:
+        settings["issue_temporary_token"] = False
     if docker_image is not None:
         settings["docker_image"] = docker_image
     if task_proxy_base_domain is not None:
@@ -151,7 +155,8 @@ def start_connect_server(client, enablers: SpytEnablers = None, prefer_ipv6: boo
                                            params, settings_hash, fail_on_job_restart,
                                            spark_version=spark_version, files=files, jars=jars,
                                            docker_image=docker_image, docker_auth=docker_auth,
-                                           task_proxy_base_domain=task_proxy_base_domain)
+                                           task_proxy_base_domain=task_proxy_base_domain,
+                                           issue_temporary_token=issue_temporary_token)
     return run_operation(spec, sync=False, client=client)
 
 

@@ -381,6 +381,42 @@ def build_worker_spec(builder: VanillaSpecBuilder, job_type: str,
     task.end_task()
 
 
+def _configure_monium(common_config: CommonComponentConfig, spark_conf: dict, operation_spec: dict, environment: dict):
+    if (project := spark_conf.get("spark.ytsaurus.monium.project")) is not None:
+        environment["SPYT_MONIUM_PROJECT"] = str(project)
+    if (client_id := spark_conf.get("spark.ytsaurus.monium.tvm.clientId")) is not None:
+        environment["SPYT_MONIUM_TVM_CLIENT_ID"] = str(client_id)
+
+    metrics_enabled = common_config.enablers.enable_yt_metrics
+    logs_enabled = common_config.enablers.enable_monium_logs_export
+    environment["YT_OPERATION_ALIAS"] = operation_spec["title"]
+    environment["SPARK_YT_METRICS_ENABLED"] = str(metrics_enabled).lower()
+    if logs_enabled:
+        if client_id is None or client_id == "":
+            raise ValueError("spark.ytsaurus.monium.tvm.clientId is required for TVM log export.")
+        if not common_config.tvm_secret:
+            logger.error("Unable to start logs export: tvm secret is not set")
+            logs_enabled = False
+
+    if not (logs_enabled or metrics_enabled):
+        return
+
+    defaults = read_spark_defaults_conf()
+    agent_pull_port = defaults["spark.ytsaurus.metrics.agent.pull.port"]
+    environment["YT_AGENT_STATUS_PORT"] = agent_pull_port
+    if logs_enabled:
+        environment["ENABLE_MONIUM_LOGS_EXPORT"] = "true"
+        environment["YT_APPENDER_TITLE"] = "file"
+        operation_spec["secure_vault"] = update(operation_spec.get("secure_vault"),
+                                                {"tvm_logs": common_config.tvm_secret})
+    if metrics_enabled:
+        metrics_pull_port = defaults["spark.ytsaurus.metrics.pull.port"]
+        environment["YT_METRICS_SPARK_PUSH_PORT"] = read_metrics_conf()["*.sink.solomon.solomon_port"]
+        environment["YT_METRICS_PULL_PORT"] = metrics_pull_port
+        operation_spec["annotations"]["solomon_resolver_tag"] = "spark"
+        operation_spec["annotations"]["solomon_resolver_ports"] = [int(metrics_pull_port), int(agent_pull_port)]
+
+
 def build_spark_operation_spec(config: dict, client: YtClient,
                                job_types: List[str], common_config: CommonComponentConfig,
                                master_config: MasterConfig = None, worker_config: WorkerConfig = None,
@@ -434,7 +470,6 @@ def build_spark_operation_spec(config: dict, client: YtClient,
     if java_home:
         environment["JAVA_HOME"] = java_home
     environment["YT_PROXY"] = call_get_proxy_address_url(required=True, client=client)
-    environment["YT_OPERATION_ALIAS"] = operation_spec["title"]
     _put_if_not_none(environment, "SPARK_DISCOVERY_GROUP_ID", common_config.group_id)
     if common_config.spark_discovery is not None:
         environment["SPARK_BASE_DISCOVERY_PATH"] = str(common_config.spark_discovery.base_discovery_path)
@@ -443,36 +478,13 @@ def build_spark_operation_spec(config: dict, client: YtClient,
     environment["SPYT_HOME"] = common_config.spyt_home
     environment["SPARK_CLUSTER_VERSION"] = config["cluster_version"]  # TODO Rename to SPYT_CLUSTER_VERSION
     environment["SPYT_CLUSTER_VERSION"] = config["cluster_version"]
-    environment["SPARK_YT_METRICS_ENABLED"] = str(common_config.enablers.enable_yt_metrics).lower()
     environment["SPARK_YT_IPV6_PREFERENCE_ENABLED"] = \
         str(common_config.enablers.enable_preference_ipv6)  # COMPAT(alex-shishkin)
     environment["SPARK_YT_TCP_PROXY_ENABLED"] = str(common_config.enablers.enable_tcp_proxy)
     environment["SPARK_YT_PROFILING_ENABLED"] = str(common_config.enablers.enable_profiling)
     environment["SPARK_YT_RPC_JOB_PROXY_ENABLED"] = str(common_config.rpc_job_proxy)
-    if common_config.enablers.enable_monium_logs_export:
-        if not common_config.tvm_secret:
-            logger.error("Unable to start logs export: tvm secret is not set")
-        else:
-            environment["ENABLE_MONIUM_LOGS_EXPORT"] = str(common_config.enablers.enable_monium_logs_export).lower()
-            operation_spec["secure_vault"] = update(operation_spec.get("secure_vault"),
-                                                    {"tvm_logs": common_config.tvm_secret})
-            spark_defaults_conf = read_spark_defaults_conf()
-            agent_pull_port = spark_defaults_conf["spark.ytsaurus.metrics.agent.pull.port"]
+    _configure_monium(common_config, spark_conf_common, operation_spec, environment)
 
-            environment["YT_AGENT_STATUS_PORT"] = agent_pull_port
-            environment["YT_APPENDER_TITLE"] = "file"
-    if common_config.enablers.enable_yt_metrics:
-        metrics_conf = read_metrics_conf()
-        spark_defaults_conf = read_spark_defaults_conf()
-
-        spark_push_port = metrics_conf["*.sink.solomon.solomon_port"]
-        metrics_pull_port = spark_defaults_conf["spark.ytsaurus.metrics.pull.port"]
-        agent_pull_port = spark_defaults_conf["spark.ytsaurus.metrics.agent.pull.port"]
-        environment["YT_METRICS_SPARK_PUSH_PORT"] = spark_push_port
-        environment["YT_AGENT_STATUS_PORT"] = agent_pull_port
-        environment["YT_METRICS_PULL_PORT"] = metrics_pull_port
-        operation_spec["annotations"]["solomon_resolver_tag"] = "spark"
-        operation_spec["annotations"]["solomon_resolver_ports"] = [int(metrics_pull_port), int(agent_pull_port)]
     if common_config.enablers.enable_task_proxy and common_config.task_proxy_base_url:
         environment["SPYT_TASK_PROXY_BASE_DOMAIN"] = urlsplit(common_config.task_proxy_base_url).netloc
     if common_config.enablers.enable_task_proxy:
@@ -554,13 +566,14 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
                                     docker_image: Optional[str] = None,
                                     docker_auth: Optional[dict] = None,
                                     task_proxy_base_domain: Optional[str] = None,
-                                    issue_temporary_token: bool = True):
+                                    issue_temporary_token: bool = True,
+                                    tvm_secret: Optional[str] = None):
     rpc_job_proxy = parse_bool(params.spark_conf.get("spark.ytsaurus.rpc.job.proxy.enabled", "true"))
     memory_limit = parse_memory(params.driver_memory)
     if rpc_job_proxy:
         # YT's vanilla-job estimate excludes the embedded RPC proxy's native connections and caches.
         memory_limit += parse_memory(params.driver_memory_overhead)
-    component_config = CommonComponentConfig(enable_tmpfs=False, enablers=enablers)
+    component_config = CommonComponentConfig(enable_tmpfs=False, enablers=enablers, tvm_secret=tvm_secret)
 
     spark_distr, spark_distr_paths = get_spark_distributive(
         client, enablers.enable_squashfs, spark_version=spark_version)
@@ -637,6 +650,9 @@ def build_spark_connect_server_spec(client: YtClient, config, enablers: SpytEnab
     environment["SPARK_CONF_DIR"] = f"{component_config.spyt_home}/conf".replace("$HOME/", "")
     environment["SPARK_USER"] = user
     environment["SPARK_YT_RPC_JOB_PROXY_ENABLED"] = str(rpc_job_proxy)
+    if enablers.enable_squashfs:
+        environment["SPYT_HOME"] = component_config.spyt_home
+    _configure_monium(component_config, spark_conf, operation_spec, environment)
 
     task_spec = {
         "layer_paths": layer_paths,

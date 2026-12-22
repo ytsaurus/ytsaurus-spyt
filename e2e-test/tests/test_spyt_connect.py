@@ -3,6 +3,7 @@ import spyt.connect as spyt_connect
 import spyt.spec as spyt_spec
 from spyt.connect import start_connect_server, start_connect_server_inner_cluster, \
     list_active_connect_servers_inner_cluster, wait_for_spark_connect_endpoint
+from spyt.enabler import SpytEnablers
 
 from common.helpers import assert_items_equal, assert_sequences_equal, wait_for_operation
 from contextlib import ExitStack
@@ -117,6 +118,7 @@ def test_connect_server_spec_versions(
         ]
         assert driver["file_paths"] == []
         assert "--use-squashfs" in driver["command"]
+        assert driver["environment"]["SPYT_HOME"] == "/usr/lib/spyt"
     else:
         assert driver["file_paths"] == [
             f"{spyt_root}/spyt-package.zip", f"{spark_root}/spark.tgz",
@@ -156,6 +158,90 @@ def test_connect_server_secure_vault_token(connect_server_spec_client, monkeypat
     assert "temporary_token_environment_variable_name" not in spec
     assert spec["secure_vault"] == {"YT_TOKEN": "test-token", "docker_auth": docker_auth}
     assert spec["annotations"]["settings_hash"] != default["annotations"]["settings_hash"]
+
+
+@pytest.fixture
+def monium_connect_client(connect_server_spec_client, monkeypatch):
+    monkeypatch.setattr(spyt_connect, "read_global_conf", lambda client: {
+        "enablers": {SpytEnablers.YT_LOGS_KEY: True, SpytEnablers.YT_METRICS_KEY: True},
+    })
+    return connect_server_spec_client
+
+
+def test_connect_server_monium_logs(monium_connect_client):
+    spark_conf = {
+        SpytEnablers.YT_LOGS_KEY: "true",
+        SpytEnablers.YT_METRICS_KEY: "false",
+        "spark.ytsaurus.monium.tvm.clientId": 12345,
+    }
+    secret = "test-tvm-secret"
+    spec = start_connect_server(monium_connect_client, spark_conf=spark_conf, tvm_secret=secret)
+
+    assert spec["secure_vault"] == {"tvm_logs": secret}
+    assert secret not in str(spec["tasks"])
+    env = spec["tasks"]["driver"]["environment"]
+    assert env["ENABLE_MONIUM_LOGS_EXPORT"] == "true"
+    assert env["YT_APPENDER_TITLE"] == "file"
+    assert env["YT_OPERATION_ALIAS"] == spec["title"]
+    assert "YT_AGENT_STATUS_PORT" in env
+    assert "solomon_resolver_ports" not in spec["annotations"]
+
+
+def test_connect_server_monium_metrics_without_secret(monium_connect_client):
+    spark_conf = {
+        SpytEnablers.YT_LOGS_KEY: "true",
+        SpytEnablers.YT_METRICS_KEY: "true",
+        "spark.ytsaurus.monium.tvm.clientId": "12345",
+        "spark.metrics.conf.*.sink.solomon.app_alias": "test-app",
+    }
+    spec = start_connect_server(monium_connect_client, spark_conf=spark_conf)
+    env = spec["tasks"]["driver"]["environment"]
+    assert "ENABLE_MONIUM_LOGS_EXPORT" not in env
+    assert env["SPARK_YT_METRICS_ENABLED"] == "true"
+    assert env["YT_METRICS_SPARK_PUSH_PORT"]
+    assert spec["annotations"]["solomon_resolver_tag"] == "spark"
+    assert spec["annotations"]["solomon_resolver_ports"] == [
+        int(env["YT_METRICS_PULL_PORT"]), int(env["YT_AGENT_STATUS_PORT"]),
+    ]
+
+
+def test_connect_server_monium_reuse_uses_secret_presence(monium_connect_client):
+    spark_conf = {SpytEnablers.YT_LOGS_KEY: "true", "spark.ytsaurus.monium.tvm.clientId": "12345"}
+
+    def settings_hash(secret):
+        spec = start_connect_server(monium_connect_client, spark_conf=spark_conf, tvm_secret=secret)
+        return spec["annotations"]["settings_hash"]
+
+    with_logs = settings_hash("secret")
+    assert with_logs != settings_hash(None)
+    assert with_logs == settings_hash("other-secret")
+
+
+@pytest.mark.parametrize("task,params,message", [
+    ("driver", '{secure_vault={tvm_logs="test-secret"}}', "tvm_secret"),
+    ("executor", b'{secure_vault={tvm_logs="test-secret"}}', "tvm_secret"),
+    ("driver", '{secure_vault={tvm_logs="test-secret"}', "Invalid YSON"),
+    ("driver", "1", "YSON map"),
+])
+def test_connect_server_rejects_vault_in_command(connect_server_spec_client, task, params, message):
+    spark_conf = {f"spark.ytsaurus.{task}.operation.parameters": params}
+    with pytest.raises(ValueError, match=message) as error:
+        start_connect_server(connect_server_spec_client, spark_conf=spark_conf)
+    assert "test-secret" not in str(error.value)
+
+
+def test_connect_server_monium_rejects_empty_client_id(monium_connect_client):
+    spark_conf = {SpytEnablers.YT_LOGS_KEY: "true", "spark.ytsaurus.monium.tvm.clientId": ""}
+    with pytest.raises(ValueError) as error:
+        start_connect_server(monium_connect_client, spark_conf=spark_conf, tvm_secret="secret")
+    assert "spark.ytsaurus.monium.tvm.clientId" in str(error.value)
+
+
+def test_connect_server_monium_disabled_by_cluster(connect_server_spec_client):
+    spark_conf = {SpytEnablers.YT_LOGS_KEY: "true", SpytEnablers.YT_METRICS_KEY: "true"}
+    spec = start_connect_server(connect_server_spec_client, spark_conf=spark_conf, tvm_secret="secret")
+    assert "tvm_logs" not in spec.get("secure_vault", {})
+    assert "YT_AGENT_STATUS_PORT" not in spec["tasks"]["driver"]["environment"]
 
 
 def test_connect_server_spec_docker_auth_in_secure_vault(connect_server_spec_client, monkeypatch):

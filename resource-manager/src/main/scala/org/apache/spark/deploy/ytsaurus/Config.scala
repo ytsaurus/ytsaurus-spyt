@@ -197,6 +197,18 @@ object Config {
     .booleanConf
     .createWithDefault(false)
 
+  val YTSAURUS_MONIUM_PROJECT = ConfigBuilder("spark.ytsaurus.monium.project")
+    .doc("Monium project for SPYT logs and metrics. Unified Agent defaults to yt.")
+    .version("2.12.1")
+    .stringConf
+    .createOptional
+
+  val YTSAURUS_MONIUM_TVM_CLIENT_ID = ConfigBuilder("spark.ytsaurus.monium.tvm.clientId")
+    .doc("TVM application ID required together with the tvm_logs secret to send logs to Monium.")
+    .version("2.12.1")
+    .stringConf
+    .createOptional
+
   val YTSAURUS_METRICS_ENABLED = ConfigBuilder("spark.ytsaurus.metrics.enabled")
     .version("2.7.0")
     .booleanConf

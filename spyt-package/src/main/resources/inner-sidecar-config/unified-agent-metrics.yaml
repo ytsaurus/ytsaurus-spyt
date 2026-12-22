@@ -31,7 +31,7 @@
           plugin: parse_metrics
           config:
             metric_name_label: sensor
-            project: yt
+            project: !expr "{$env('SPYT_MONIUM_PROJECT')|yt}"
             service: spark
             format:
               solomon_json: { }

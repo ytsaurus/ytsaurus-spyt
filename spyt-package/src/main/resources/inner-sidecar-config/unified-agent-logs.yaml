@@ -53,10 +53,10 @@ channels:
       config:
         url: "collector.logs.yandex-team.ru:443"
         format: proto
-        project: "yt"
+        project: !expr "{$env('SPYT_MONIUM_PROJECT')|yt}"
         service: "spark"
         tvm:
-          client_id: 2038851
+          client_id_env: SPYT_MONIUM_TVM_CLIENT_ID
           destination_id: 2045111
           secret:
             env: "YT_SECURE_VAULT_tvm_logs"

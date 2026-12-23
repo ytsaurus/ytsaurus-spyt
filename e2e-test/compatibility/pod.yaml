@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: spyt-compatibility-tests
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: pytest
+      image: registry.example.com/spyt-compatibility:latest
+      env:
+        - name: SPYT_VERSION
+          value: "2.12.0"
+        - name: SPARK_VERSION
+          value: "4.2.1"
+        - name: YT_PROXY
+          value: "http-proxies-lb.ytsaurus.svc.cluster.local:80"
+        - name: YT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: spyt-compatibility
+              key: yt-token
+        - name: SPYT_DOCKER_IMAGE
+          # Optional job image pulled by YTsaurus exec nodes.
+          value: ""
+        - name: SPYT_CLUSTER_JAVA_HOME
+          # Java home inside the SPYT inner cluster's master and worker jobs.
+          value: "/opt/jdk17"

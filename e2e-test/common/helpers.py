@@ -3,6 +3,13 @@ import time
 import unittest
 
 
+def upload_file(yt_client, source_path, remote_path):
+    logging.debug(f"Uploading {source_path} to {remote_path}")
+    yt_client.create("file", remote_path)
+    with open(source_path, "rb") as file:
+        yt_client.write_file(remote_path, file)
+
+
 def assert_items_equal(result, expected):
     case = unittest.TestCase()
     case.maxDiff = None

@@ -1,8 +1,8 @@
 from common.cluster_utils import DEFAULT_SPARK_CONF
+from common.helpers import upload_file as upload_local_file
 
 from contextlib import contextmanager
 from hashlib import sha256
-import logging
 import os
 from spyt.utils import check_spark_version
 import time
@@ -35,10 +35,7 @@ def job_path(source_path):
 
 
 def upload_file(yt_client, source_path, remote_path):
-    logging.debug(f"Uploading {source_path} to {remote_path}")
-    yt_client.create("file", remote_path)
-    with open(job_path(source_path), 'rb') as file:
-        yt_client.write_file(remote_path, file)
+    upload_local_file(yt_client, job_path(source_path), remote_path)
 
 
 @contextmanager

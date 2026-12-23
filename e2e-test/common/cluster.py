@@ -28,13 +28,13 @@ logger = logging.getLogger(__name__)
 
 class ClusterBase(object):
     def __init__(self, proxy, discovery_path=None, group_id=None, yt_root_path=None,
-                 dump_dir=None, user="root", token="token"):
+                 dump_dir=None, user="root", token="token", client=None):
         self.proxy = proxy
         self.group_id = group_id
         self.discovery_path = discovery_path or f"//home/cluster-{str(uuid.uuid4())}"
         self.user = user
         self.token = token
-        self.yt_client = YtClient(
+        self.yt_client = client if client is not None else YtClient(
             proxy=self.proxy, token=self.token, config={"impersonation_user": self.user})
         self.yt_root_path = yt_root_path
         self.dump_dir = dump_dir
@@ -93,8 +93,8 @@ class SpytCluster(ClusterBase):
     def __init__(self, proxy, discovery_path=None, group_id=None, java_home=None, yt_root_path=None, dump_dir=None,
                  spark_conf=None, tvm_secret=None, enable_monium_logs_export=False, enable_multi_operation_mode=False,
                  operation_alias=None, enable_ytsaurus_shuffle=False, rpc_job_proxy=False,
-                 user="root", token="token"):
-        super().__init__(proxy, discovery_path, group_id, yt_root_path, dump_dir, user=user, token=token)
+                 user="root", token="token", client=None, cluster_java_home=None, docker_image=None):
+        super().__init__(proxy, discovery_path, group_id, yt_root_path, dump_dir, user=user, token=token, client=client)
         self.java_home = java_home
         self.spark_conf = spark_conf or {}
         self.tvm_secret = tvm_secret
@@ -103,6 +103,8 @@ class SpytCluster(ClusterBase):
         self.operation_alias = operation_alias
         self.enable_ytsaurus_shuffle = enable_ytsaurus_shuffle
         self.rpc_job_proxy = rpc_job_proxy
+        self.cluster_java_home = cluster_java_home
+        self.docker_image = docker_image
 
     def __enter__(self):
         self.op = start_spark_cluster(
@@ -112,7 +114,8 @@ class SpytCluster(ClusterBase):
             enable_tmpfs=False, enablers=self.get_enablers(self.enable_monium_logs_export), client=self.yt_client,
             group_id=self.group_id, tvm_secret=self.tvm_secret,
             enable_multi_operation_mode=self.enable_multi_operation_mode, operation_alias=self.operation_alias,
-            enable_ytsaurus_shuffle=self.enable_ytsaurus_shuffle, rpc_job_proxy=self.rpc_job_proxy)
+            enable_ytsaurus_shuffle=self.enable_ytsaurus_shuffle, rpc_job_proxy=self.rpc_job_proxy,
+            cluster_java_home=self.cluster_java_home, docker_image=self.docker_image)
         if self.op is None:
             raise YtError("Cluster starting failed")
         cluster_info = find_spark_cluster(self.discovery_path, self.yt_client)

@@ -1,20 +1,14 @@
 import pytest
 from pyspark.sql import Row
-from py4j.protocol import Py4JJavaError
+
 from common.helpers import assert_items_equal
-
-
-spark_conf_distributed_enabled = {
-    "spark.yt.read.ytDistributedReading.enabled": "true"
-}
-
-spark_conf_distributed_disabled = {
-    "spark.yt.read.ytDistributedReading.enabled": "false"
-}
-
-spark_conf_partitioning_disabled = spark_conf_distributed_disabled | {
-    "spark.yt.read.ytPartitioning.enabled": "false"
-}
+from common.table_access import (
+    create_cls_table,
+    create_rls_table,
+    spark_conf_distributed_disabled,
+    spark_conf_distributed_enabled,
+    spark_conf_partitioning_disabled,
+)
 
 spark_conf_omit_rows_disabled = {
     "spark.yt.read.ytOmitInaccessibleRows.enabled": "false"
@@ -23,53 +17,6 @@ spark_conf_omit_rows_disabled = {
 spark_conf_omit_columns_disabled = {
     "spark.yt.read.ytOmitInaccessibleColumns.enabled": "false"
 }
-
-
-def create_table_with_acl(yt_client, table_path, acl_rules, optimize_for: str = "lookup"):
-    yt_client.create(
-        "table",
-        table_path,
-        attributes={
-            "schema": [
-                {"name": "key", "type": "int64"},
-                {"name": "value", "type": "string"},
-            ],
-            "optimize_for": optimize_for,
-            "acl": acl_rules,
-        },
-    )
-
-    yt_client.write_table(
-        table_path,
-        [
-            {"key": i, "value": str(i)}
-            for i in range(5)
-        ]
-    )
-
-
-def create_rls_table(yt_client, table_path, user_name, optimize_for: str = "lookup"):
-    acl_rules = [
-        {
-            "action": "allow",
-            "subjects": [user_name],
-            "permissions": ["read"],
-            "row_access_predicate": "key in (3, 4)"
-        },
-    ]
-    create_table_with_acl(yt_client, table_path, acl_rules, optimize_for)
-
-
-def create_cls_table(yt_client, table_path, user_name, optimize_for: str = "lookup"):
-    acl_rules = [
-        {
-            "action": "deny",
-            "subjects": [user_name],
-            "permissions": ["read"],
-            "columns": ["value"]
-        }
-    ]
-    create_table_with_acl(yt_client, table_path, acl_rules, optimize_for)
 
 
 def setup_table(tmp_dir, yt_client, user_name, table_creator, optimize_for: str):

@@ -13,6 +13,7 @@ from spyt.enabler import SpytEnablers
 
 require_yt_client()
 
+from yt.wrapper.errors import YtError  # noqa: E402
 from yt.wrapper.file_commands import upload_file_to_cache  # noqa: E402
 from yt.wrapper.http_helpers import get_token, get_user_name  # noqa: E402
 from yt.wrapper.operation_commands import Operation, OperationState  # noqa: E402
@@ -213,7 +214,8 @@ def wait_for_spark_connect_endpoint(client, operation_id: str, timeout: int = 60
         operation = client.get_operation(operation_id)
         state = OperationState(operation["state"])
         if state.is_unsuccessfully_finished():
-            raise RuntimeError(f"Operation {operation_id} {state}")
+            error = YtError.from_dict(operation["result"]["error"])
+            raise RuntimeError(f"Operation {operation_id} {state}") from error
         spark_connect_endpoint = (reduce(lambda map, key: map[key] if map and key in map else None,
                                          ['runtime_parameters', 'annotations', 'spark_connect_endpoint'],
                                          operation))

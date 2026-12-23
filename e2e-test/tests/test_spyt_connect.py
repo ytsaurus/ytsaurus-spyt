@@ -669,6 +669,7 @@ def test_wait_for_spark_connect_endpoint_unsuccessful_operation(monkeypatch, sta
             assert operation_id == "operation-id"
             return {
                 "state": state,
+                "result": {"error": {"code": 1, "message": "Driver job aborted"}},
                 "runtime_parameters": {
                     "annotations": {"spark_connect_endpoint": endpoint},
                 },
@@ -680,8 +681,9 @@ def test_wait_for_spark_connect_endpoint_unsuccessful_operation(monkeypatch, sta
     monkeypatch.setattr(spyt_connect.socket, "create_connection", unexpected_call)
     monkeypatch.setattr(spyt_connect.time, "sleep", unexpected_call)
 
-    with pytest.raises(RuntimeError, match=f"Operation operation-id {state}"):
+    with pytest.raises(RuntimeError, match=f"Operation operation-id {state}") as exc_info:
         wait_for_spark_connect_endpoint(Client(), "operation-id")
+    assert exc_info.value.__cause__.message == "Driver job aborted"
 
 
 @pytest.mark.timeout(210)
@@ -960,14 +962,7 @@ def test_connect_server_rpc_proxy_resource_overdraft(
         },
     )
     try:
-        try:
-            endpoint = wait_for_spark_connect_endpoint(yt_client, operation.id, timeout=120)
-        except RuntimeError:
-            # Surface YT's actual abort reason instead of the endpoint helper's generic failure.
-            error = operation.get_error()
-            if error is not None:
-                raise error from None
-            raise
+        endpoint = wait_for_spark_connect_endpoint(yt_client, operation.id, timeout=120)
         with spark_connect_session_factory(endpoint=endpoint) as spark:
             assert_items_equal(spark.read.yt(table_path).collect(), [Row(**row) for row in rows])
         pressure_operation = apply_memory_pressure()

@@ -17,6 +17,14 @@ class CodegenContextDecorators {
 
   def __genComp(dataType: DataType, c1: String, c2: String): String = ???
 
+  @DecoratedMethod
+  def genGreater(dataType: DataType, c1: String, c2: String): String = dataType match {
+    case ts.uInt64DataType => genCompUint64(c1, c2).concat(" > 0")
+    case _ => __genGreater(dataType, c1, c2)
+  }
+
+  def __genGreater(dataType: DataType, c1: String, c2: String): String = ???
+
 }
 
 object CodegenContextDecorators {

@@ -314,12 +314,84 @@ class UInt64Test extends AnyFlatSpec with Matchers with LocalSpark with TmpDir w
 
   private def decimal(value: String): java.math.BigDecimal = new java.math.BigDecimal(value)
 
+  private val noCodegenConf = Map(
+    WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
+    CODEGEN_FACTORY_MODE.key -> CodegenObjectFactoryMode.NO_CODEGEN.toString
+  )
+
+  private def createUInt64KeyTable(rows: Seq[String]): Unit = {
+    val tableSchema = TableSchema.builder()
+      .addValue("id", ColumnValueType.INT64)
+      .addValue("key", ColumnValueType.UINT64)
+      .build()
+
+    writeTableFromYson(rows, tmpPath, tableSchema)
+  }
+
+  it should "use unsigned ordering for min_by with code generation" in {
+    createUInt64KeyTable(Seq(
+      "{id = 1; key = 1u}",
+      "{id = 2; key = 9223372036854775808u}",
+      "{id = 3; key = 2u}"
+    ))
+
+    val result = withConfs(Map(
+      WHOLESTAGE_CODEGEN_ENABLED.key -> "true",
+      CODEGEN_FACTORY_MODE.key -> CodegenObjectFactoryMode.FALLBACK.toString
+    )) {
+      // Feed the high-bit key between the two low keys in the same aggregation partition.
+      spark.read.yt(tmpPath).coalesce(1).sortWithinPartitions("id")
+        .agg(min_by(col("id"), col("key"))).collect()
+    }
+
+    result shouldBe Array(Row(1L))
+  }
+
+  it should "aggregate a uint64 min_by key without code generation" in {
+    createUInt64KeyTable(Seq("{id = 0; key = 0u}"))
+
+    val result = withConfs(noCodegenConf) {
+      spark.read.yt(tmpPath).agg(min_by(col("id"), col("key"))).collect()
+    }
+
+    result shouldBe Array(Row(0L))
+  }
+
+  it should "sort uint64 keys in unsigned order without code generation" in {
+    createUInt64KeyTable(Seq(
+      "{id = 0; key = 0u}",
+      "{id = 1; key = 18446744073709551615u}"
+    ))
+
+    val result = withConfs(noCodegenConf) {
+      spark.read.yt(tmpPath).orderBy("key").select("id").collect()
+    }
+
+    result shouldBe Array(Row(0L), Row(1L))
+  }
+
+  it should "compare uint64 keys as unsigned values without code generation" in {
+    val tableSchema = TableSchema.builder()
+      .addValue("id", ColumnValueType.INT64)
+      .addValue("key", ColumnValueType.UINT64)
+      .addValue("zero", ColumnValueType.UINT64)
+      .build()
+
+    writeTableFromYson(Seq(
+      "{id = 0; key = 0u; zero = 0u}",
+      "{id = 1; key = 18446744073709551615u; zero = 0u}"
+    ), tmpPath, tableSchema)
+
+    val result = withConfs(noCodegenConf) {
+      spark.read.yt(tmpPath).select(col("id"), col("key") > col("zero")).collect()
+    }
+
+    result should contain theSameElementsAs Seq(Row(0L, false), Row(1L, true))
+  }
+
   private val evaluationModes = Seq(
     "code generation" -> Map.empty[String, String],
-    "interpreted evaluation" -> Map(
-      WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
-      CODEGEN_FACTORY_MODE.key -> CodegenObjectFactoryMode.NO_CODEGEN.toString
-    )
+    "interpreted evaluation" -> noCodegenConf
   )
 
   evaluationModes.foreach { case (mode, conf) =>

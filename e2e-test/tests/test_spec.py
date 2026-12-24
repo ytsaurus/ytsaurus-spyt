@@ -391,13 +391,20 @@ def test_connect_server_spec_shuffle_service_enabled(yt_client):
 @pytest.mark.parametrize("key,env_name,value", [
     ("spark.ytsaurus.monium.project", "SPYT_MONIUM_PROJECT", "test-project"),
     ("spark.ytsaurus.monium.tvm.clientId", "SPYT_MONIUM_TVM_CLIENT_ID", 12345),
+    ("spark.ytsaurus.metrics.pull.port", "YT_METRICS_PULL_PORT", "31000"),
+    ("spark.ytsaurus.metrics.agent.pull.port", "YT_AGENT_STATUS_PORT", 31001),
 ])
 def test_connect_server_monium_settings(mock_spec_cluster, key, env_name, value):
-    driver = _build_connect_server_spec(None, spark_conf={key: value})["tasks"]["driver"]
+    spec = _build_connect_server_spec(None, spark_conf={key: value})
+    driver = spec["tasks"]["driver"]
+    env = driver["environment"]
 
-    assert driver["environment"][env_name] == str(value)
-    assert "ENABLE_MONIUM_LOGS_EXPORT" not in driver["environment"]
+    assert env[env_name] == str(value)
+    assert "ENABLE_MONIUM_LOGS_EXPORT" not in env
     assert f"--conf {key}={value}" in driver["command"]
+    assert spec["annotations"]["solomon_resolver_ports"] == [
+        int(env["YT_METRICS_PULL_PORT"]), int(env["YT_AGENT_STATUS_PORT"]),
+    ]
 
 
 def test_connect_server_spec_pool(yt_client):

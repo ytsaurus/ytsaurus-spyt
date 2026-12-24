@@ -1,11 +1,13 @@
 import logging
 import os
+from pathlib import Path
 
 from spyt.dependency_utils import require_yt_client
 require_yt_client()
 
 from yt.wrapper import get, YPath, list as yt_list, exists  # noqa: E402
 from yt.wrapper.common import update_inplace  # noqa: E402
+from .arcadia import read_spyt_conf_resource  # noqa: E402
 from .utils import get_spyt_conf_dir  # noqa: E402
 from .version import __scala_version__  # noqa: E402
 from pyspark import __version__ as spark_version  # noqa: E402
@@ -167,21 +169,19 @@ def read_spark_defaults_conf():
 
 
 def read_conf(filename, delimiter=None):
+    content = read_spyt_conf_resource(filename)
+    if content is None:
+        content = Path(get_spyt_conf_dir(), filename).read_text(encoding="utf-8")
+
     props = {}
-    try:
-        conf_dir = get_spyt_conf_dir()
-        filepath = os.path.join(conf_dir, filename)
-        with open(filepath, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('#'):
-                    key_value = line.split(delimiter, 1)
-                    if len(key_value) != 2:
-                        continue
-                    key, value = key_value
-                    props[key.strip()] = value.strip()
-    except Exception as e:
-        print(f"Failed to load conf from {filename}: {e}")
+    for line in content.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        key_value = line.split(delimiter, 1)
+        if len(key_value) == 2:
+            key, value = key_value
+            props[key.strip()] = value.strip()
     return props
 
 

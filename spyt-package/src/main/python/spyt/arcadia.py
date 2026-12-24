@@ -21,6 +21,7 @@ extracted_spyt_dir: Optional[TemporaryDirectory] = None
 extracted_spark_dir: Optional[TemporaryDirectory] = None
 
 spark_distrib_dir = f"yt/spark/spark-over-yt/spyt-package/src/{PACKAGE_VARIANT}/spark/"
+spyt_distrib_dir = f"yt/spark/spark-over-yt/spyt-package/src/{PACKAGE_VARIANT}/spyt_cluster/"
 
 
 def _make_executables(directory):
@@ -87,12 +88,27 @@ def _extract_spark():
     return temp_dir
 
 
+def read_spyt_conf_resource(filename: str) -> Optional[str]:
+    """Only lightweight Arcadia clients need configuration outside the SPYT distribution."""
+    if not is_arcadia_python():
+        return None
+
+    from library.python import resource
+    if resource.resfs_file_exists(f"{spyt_distrib_dir}spyt-package.zip"):
+        return None
+
+    path = f"spyt/conf/{filename}"
+    data = resource.resfs_read(path)
+    if data is None:
+        raise FileNotFoundError(f"Missing SPYT configuration resource: {path}")
+    return data.decode("utf-8")
+
+
 def _extract_spyt():
     temp_dir = _create_tmpdir_with_pid("spyt_yamake_")
     logger.info(f"Created Spyt temp dir {temp_dir}")
-    spyt_original_dir = f"yt/spark/spark-over-yt/spyt-package/src/{PACKAGE_VARIANT}/spyt_cluster/"
     build_dir = temp_dir.name
-    files = _extract_resources(spyt_original_dir, spyt_original_dir, build_dir)
+    files = _extract_resources(spyt_distrib_dir, spyt_distrib_dir, build_dir)
     with zipfile.ZipFile(files[0], 'r') as zip_ref:
         zip_ref.extractall(build_dir)
     package_dir = build_dir + "/spyt-package"

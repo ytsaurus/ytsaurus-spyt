@@ -401,8 +401,13 @@ def _configure_monium(common_config: CommonComponentConfig, spark_conf: dict, op
     if not (logs_enabled or metrics_enabled):
         return
 
-    defaults = read_spark_defaults_conf()
-    agent_pull_port = defaults["spark.ytsaurus.metrics.agent.pull.port"]
+    agent_port_key = "spark.ytsaurus.metrics.agent.pull.port"
+    metrics_port_key = "spark.ytsaurus.metrics.pull.port"
+    port_conf = spark_conf
+    if agent_port_key not in spark_conf or (metrics_enabled and metrics_port_key not in spark_conf):
+        port_conf = read_spark_defaults_conf() | spark_conf
+
+    agent_pull_port = str(port_conf[agent_port_key])
     environment["YT_AGENT_STATUS_PORT"] = agent_pull_port
     if logs_enabled:
         environment["ENABLE_MONIUM_LOGS_EXPORT"] = "true"
@@ -410,7 +415,7 @@ def _configure_monium(common_config: CommonComponentConfig, spark_conf: dict, op
         operation_spec["secure_vault"] = update(operation_spec.get("secure_vault"),
                                                 {"tvm_logs": common_config.tvm_secret})
     if metrics_enabled:
-        metrics_pull_port = defaults["spark.ytsaurus.metrics.pull.port"]
+        metrics_pull_port = str(port_conf[metrics_port_key])
         environment["YT_METRICS_SPARK_PUSH_PORT"] = read_metrics_conf()["*.sink.solomon.solomon_port"]
         environment["YT_METRICS_PULL_PORT"] = metrics_pull_port
         operation_spec["annotations"]["solomon_resolver_tag"] = "spark"

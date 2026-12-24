@@ -20,9 +20,6 @@ class YtCostBasedBroadcastStrategy(session: SparkSession) extends SparkStrategy 
   private val integralTypes = Set[DataType](ByteType, ShortType, IntegerType, LongType)
   private val broadcastHint = Some(HintInfo(Some(BROADCAST)))
 
-  // Allow framing around a one-long UnsafeRow and separately budget the in-memory hashed relation.
-  private val COLLECT_BYTES_PER_ROW = 32
-  private val HASH_BYTES_PER_ROW = 64
   private lazy val driverResultLimit = executorConf.getSizeAsBytes("spark.driver.maxResultSize", "1g")
   private lazy val smallerHeapBytes = BigInt(executorConf.getSizeAsMb("spark.executor.memory", "1g")
     .min(executorConf.getSizeAsMb("spark.driver.memory", "1g"))) << 20
@@ -90,9 +87,7 @@ class YtCostBasedBroadcastStrategy(session: SparkSession) extends SparkStrategy 
     build.output.size == 1 && build.output.head.exprId == key.exprId &&
       withinReplicationBudget(build, probe, threshold, cap) &&
       probe.collectLeaves().forall(YtUtils.staticTableRowCount(_).isDefined) && rowUpperBound(build).exists { rows =>
-        // Reserve half of the smaller heap for the rest of the query.
-        rows > 0 && (driverResultLimit == 0 || rows * COLLECT_BYTES_PER_ROW <= driverResultLimit) &&
-          rows * HASH_BYTES_PER_ROW <= smallerHeapBytes / 2
+        YtCostBasedBroadcastStrategy.fitsKeyBroadcastBudget(rows, smallerHeapBytes, driverResultLimit)
       }
   }
 
@@ -132,4 +127,29 @@ class YtCostBasedBroadcastStrategy(session: SparkSession) extends SparkStrategy 
     case in: InSet => in.child.deterministic && in.hset.nonEmpty
     case _ => false
   }
+}
+
+private[optimizer] object YtCostBasedBroadcastStrategy {
+  private val COLLECT_BYTES_PER_ROW = 32
+  private val HASH_INDEX_BYTES_PER_KEY = 16
+  private val HASH_ROW_BYTES = 24
+  private val INITIAL_HASH_KEYS = 64
+  private val INITIAL_HASH_PAGE_BYTES = 1 << 20
+
+  def fitsKeyBroadcastBudget(rows: BigInt, heapBytes: BigInt, driverResultLimit: Long): Boolean = {
+    if (rows <= 0 || (driverResultLimit != 0 && rows * COLLECT_BYTES_PER_ROW > driverResultLimit)) {
+      false
+    } else {
+      // LongToUnsafeRowMap stores a key and an address per slot and grows above 50% occupancy.
+      val indexBytes = nextPowerOfTwo((rows * 2).max(INITIAL_HASH_KEYS)) * HASH_INDEX_BYTES_PER_KEY
+      // Each one-long UnsafeRow uses 16 bytes plus an 8-byte pointer in the hash page.
+      val pageBytes = nextPowerOfTwo((rows * HASH_ROW_BYTES).max(INITIAL_HASH_PAGE_BYTES))
+      // Rehashing keeps the previous half-sized index alive until the new index is ready.
+      val hashBytes = indexBytes + indexBytes / 2 + pageBytes
+      // Reserve half the smaller heap for collected rows and other allocations.
+      hashBytes <= heapBytes / 2
+    }
+  }
+
+  private def nextPowerOfTwo(value: BigInt): BigInt = BigInt(1) << (value - 1).bitLength
 }

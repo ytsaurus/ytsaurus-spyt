@@ -99,12 +99,14 @@ class YtCostBasedBroadcastStrategyTest extends AnyFlatSpec with Matchers with Lo
     }
   }
 
-  it should "decline a broadcast when collecting the full key column can exceed the driver result limit" in {
-    withSparkSession(Map("spark.driver.maxResultSize" -> "96")) { session =>
-      registerTables()
-      withConf(KeyOnlyBroadcastMaxBytes, 1048576L) {
-        val joined = session.sql("SELECT p.k FROM probe_rows p JOIN build_rows b ON p.k = b.k")
-        joined.queryExecution.executedPlan.collect { case j: BroadcastHashJoinExec => j } shouldBe empty
+  Seq("spark.driver.maxResultSize" -> "96", "spark.driver.memory" -> "2m").foreach { case (setting, limit) =>
+    it should s"decline a key broadcast with $setting=$limit" in {
+      withSparkSession(Map(setting -> limit)) { session =>
+        registerTables()
+        withConf(KeyOnlyBroadcastMaxBytes, 1048576L) {
+          val joined = session.sql("SELECT p.k FROM probe_rows p JOIN build_rows b ON p.k = b.k")
+          joined.queryExecution.executedPlan.collect { case j: BroadcastHashJoinExec => j } shouldBe empty
+        }
       }
     }
   }

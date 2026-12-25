@@ -4,6 +4,7 @@ import org.apache.spark.InterruptibleIterator;
 import org.apache.spark.SparkEnv;
 import org.apache.spark.TaskContext;
 import org.apache.spark.serializer.SerializerInstance;
+import org.apache.spark.shuffle.MetadataFetchFailedException;
 import org.apache.spark.shuffle.ShuffleReadMetricsReporter;
 import org.apache.spark.shuffle.ShuffleReader;
 import org.apache.spark.storage.ShuffleBlockId;
@@ -15,6 +16,9 @@ import tech.ytsaurus.client.CompoundClient;
 import tech.ytsaurus.client.request.CreateShuffleReader;
 
 import java.io.InputStream;
+import java.util.BitSet;
+import java.util.PrimitiveIterator;
+import java.util.stream.IntStream;
 
 import scala.Product2;
 import scala.Tuple2;
@@ -63,7 +67,7 @@ public class YTsaurusShuffleReader<K, C> implements ShuffleReader<K, C> {
 
     @Override
     public Iterator<Product2<K, C>> read() {
-        ShuffleRecordIterator<K, C> records = new ShuffleRecordIterator<>(startPartition, endPartition, partition -> {
+        ShuffleRecordIterator<K, C> records = new ShuffleRecordIterator<>(partitionsToRead(), partition -> {
             log.trace("SHUFFLE {} READING PARTITION: {}", compoundHandle.shuffleId(), partition);
             var request = CreateShuffleReader.builder()
                     .setHandle(compoundHandle.ytHandle())
@@ -91,5 +95,35 @@ public class YTsaurusShuffleReader<K, C> implements ShuffleReader<K, C> {
             }
         };
         return new InterruptibleIterator<>(context, completed);
+    }
+
+    private PrimitiveIterator.OfInt partitionsToRead() {
+        IntStream partitionRange = IntStream.range(startPartition, endPartition);
+        if (endPartition - startPartition <= 1) {
+            return partitionRange.iterator();
+        }
+
+        BitSet nonEmpty = new BitSet(endPartition - startPartition);
+        try {
+            var outputs = SparkEnv.get().mapOutputTracker().getMapSizesByExecutorId(
+                    compoundHandle.shuffleId(), startMapIndex, endMapIndex, startPartition, endPartition);
+            while (outputs.hasNext()) {
+                var blocks = outputs.next()._2().iterator();
+                while (blocks.hasNext()) {
+                    if (!(blocks.next()._1() instanceof ShuffleBlockId blockId)) {
+                        return partitionRange.iterator();
+                    }
+                    nonEmpty.set(blockId.reduceId() - startPartition);
+                }
+            }
+        } catch (Exception e) {
+            if (!(e instanceof MetadataFetchFailedException)) {
+                throw e;
+            }
+            // Spark can lose the map status when an executor goes away while YTsaurus still has the data.
+            log.debug("Map output sizes unavailable for shuffle {}", compoundHandle.shuffleId(), e);
+            return partitionRange.iterator();
+        }
+        return nonEmpty.stream().map(partition -> partition + startPartition).iterator();
     }
 }

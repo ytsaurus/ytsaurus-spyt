@@ -11,7 +11,9 @@ import java.io.SequenceInputStream;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.PrimitiveIterator;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.IntStream;
 
 import scala.Function1;
 import scala.Tuple2;
@@ -19,11 +21,10 @@ import scala.collection.AbstractIterator;
 import scala.collection.Iterator;
 
 public class ShuffleRecordIterator<K, C> extends AbstractIterator<Tuple2<K, C>> {
-    private final int endPartition;
+    private final PrimitiveIterator.OfInt partitions;
     private final Function1<Object, CompletableFuture<AsyncReader<UnversionedRow>>> readerSupplier;
     private final Function1<InputStream, Iterator<Tuple2<K, C>>> deserializer;
     private final ShuffleReadMetricsReporter readMetrics;
-    private int nextPartition;
     private AsyncReader<UnversionedRow> reader;
     private java.util.Iterator<UnversionedRow> rowIterator = Collections.emptyIterator();
     private UnversionedRow currentRow;
@@ -37,8 +38,15 @@ public class ShuffleRecordIterator<K, C> extends AbstractIterator<Tuple2<K, C>> 
             Function1<Object, CompletableFuture<AsyncReader<UnversionedRow>>> readerSupplier,
             Function1<InputStream, Iterator<Tuple2<K, C>>> deserializer,
             ShuffleReadMetricsReporter readMetrics) {
-        this.nextPartition = startPartition;
-        this.endPartition = endPartition;
+        this(IntStream.range(startPartition, endPartition).iterator(), readerSupplier, deserializer, readMetrics);
+    }
+
+    ShuffleRecordIterator(
+            PrimitiveIterator.OfInt partitions,
+            Function1<Object, CompletableFuture<AsyncReader<UnversionedRow>>> readerSupplier,
+            Function1<InputStream, Iterator<Tuple2<K, C>>> deserializer,
+            ShuffleReadMetricsReporter readMetrics) {
+        this.partitions = partitions;
         this.readerSupplier = readerSupplier;
         this.deserializer = deserializer;
         this.readMetrics = readMetrics;
@@ -110,7 +118,7 @@ public class ShuffleRecordIterator<K, C> extends AbstractIterator<Tuple2<K, C>> 
         if (currentRow != null) {
             return currentRow;
         }
-        while (!rowIterator.hasNext() && (reader != null || nextPartition < endPartition)) {
+        while (!rowIterator.hasNext() && (reader != null || partitions.hasNext())) {
             long waitStartedNanos = System.nanoTime();
             if (reader != null) {
                 var batch = reader.next().join();
@@ -121,7 +129,7 @@ public class ShuffleRecordIterator<K, C> extends AbstractIterator<Tuple2<K, C>> 
                     reader = null;
                 }
             } else {
-                reader = readerSupplier.apply(nextPartition++).join();
+                reader = readerSupplier.apply(partitions.nextInt()).join();
                 addFetchWait(System.nanoTime() - waitStartedNanos);
             }
         }

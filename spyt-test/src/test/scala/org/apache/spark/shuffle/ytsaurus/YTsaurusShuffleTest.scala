@@ -1,14 +1,17 @@
 package org.apache.spark.shuffle.ytsaurus
 
+import org.apache.spark.scheduler.{SparkListener, SparkListenerTaskEnd}
 import org.apache.spark.shuffle.ytsaurus.Config.{YTSAURUS_SHUFFLE_CONFIG, YTSAURUS_SHUFFLE_PUSH_BASED_ENABLED}
+import org.apache.spark.sql.functions.{col, count, sum}
 import org.apache.spark.sql.{DataFrame, Dataset, SparkSession}
-import org.apache.spark.{SparkConf, SparkEnv}
+import org.apache.spark.{SparkConf, SparkEnv, Success}
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 import tech.ytsaurus.client.CompoundClient
+import tech.ytsaurus.client.request.CreateShuffleReader
 import tech.ytsaurus.core.tables.{ColumnValueType, TableSchema}
 import tech.ytsaurus.spyt._
 import tech.ytsaurus.spyt.shuffle.CommitShufflePartitionsListener
@@ -16,6 +19,9 @@ import tech.ytsaurus.spyt.test.{ExecutorKillerSparkListener, LocalSpark, Shuffle
 import tech.ytsaurus.spyt.wrapper.YtWrapper
 import tech.ytsaurus.spyt.wrapper.client.{SpytRpcClientListener, YtClientConfiguration, YtClientProvider}
 
+import java.nio.file.{Files, Paths, StandardOpenOption}
+
+import scala.collection.mutable.ArrayBuffer
 import scala.util.Random
 
 class YTsaurusShuffleTest extends AnyFlatSpec with Matchers with LocalSpark with TmpDir with TestUtils
@@ -258,6 +264,97 @@ class YTsaurusShuffleTest extends AnyFlatSpec with Matchers with LocalSpark with
     result.length shouldBe nRows
   }
 
+  it should "avoid opening empty shuffle partitions in a coalesced read" taggedAs(SmallShuffleLatency) in {
+    // The local-cluster executors run in separate JVMs and share the driver's filesystem.
+    val readerCalls = Files.createTempFile("shuffle-reader-calls", ".bin")
+    try {
+      withSparkSession(Map(
+        "spark.sql.adaptive.coalescePartitions.enabled" -> "true",
+        "spark.sql.adaptive.coalescePartitions.parallelismFirst" -> "false",
+        "spark.ytsaurus.client.provider.class" -> classOf[CountingYtClientProvider].getName,
+        ReaderCallsPath -> readerCalls.toString
+      )) { _spark =>
+        def measureRead(partitions: Int): (Long, Long) = {
+          val callsBefore = Files.size(readerCalls)
+          _spark.conf.set("spark.sql.shuffle.partitions", partitions.toString)
+          val tasks = runSmallShuffleAggregation(_spark, 8192L, 8)
+          val reduceTasks = tasks.filter(_.taskType == "ResultTask")
+          reduceTasks.size shouldBe 1
+          val fetchWaitMillis = reduceTasks.head.taskMetrics.shuffleReadMetrics.fetchWaitTime
+          (Files.size(readerCalls) - callsBefore, fetchWaitMillis)
+        }
+
+        val (singleReaderCalls, singleFetchWait) = measureRead(1)
+        val (coalescedReaderCalls, coalescedFetchWait) = measureRead(32)
+        singleReaderCalls shouldBe 1L
+        withClue(s"32 partitions took $coalescedFetchWait ms of fetch wait vs $singleFetchWait ms for one: ") {
+          coalescedReaderCalls should be <= 8L
+        }
+      }
+    } finally {
+      Files.deleteIfExists(readerCalls)
+    }
+  }
+
+  it should "write small map outputs with and without AQE coalescing" taggedAs(SmallShuffleLatency) in {
+    val coalescingOptions = Seq(true, false)
+
+    def measureWrites(conf: Map[String, String]): Seq[Long] = {
+      try {
+        val _spark = sparkSessionBuilder(conf + ("spark.sql.shuffle.partitions" -> "32")).getOrCreate()
+        runSmallShuffleAggregation(_spark, 8192L, 8)
+        coalescingOptions.map { coalesce =>
+          _spark.conf.set("spark.sql.adaptive.coalescePartitions.enabled", coalesce.toString)
+          val tasks = runSmallShuffleAggregation(_spark, 1000000L, 1000)
+          val mapTasks = tasks.filter(_.taskType == "ShuffleMapTask")
+          mapTasks.size shouldBe 1000
+          mapTasks.map(_.taskInfo.finishTime).max - mapTasks.map(_.taskInfo.launchTime).min
+        }
+      } finally {
+        LocalSpark.stop()
+      }
+    }
+
+    val localMillis = measureWrites(Map(
+      "spark.shuffle.manager" -> "sort",
+      "spark.shuffle.sort.io.plugin.class" -> "org.apache.spark.shuffle.sort.io.LocalDiskShuffleDataIO"
+    ))
+    val ytMillis = measureWrites(Map.empty)
+    info(s"Map stage times in ms with AQE coalescing on/off, YTsaurus $ytMillis vs local $localMillis")
+  }
+
+  private def runSmallShuffleAggregation(
+    _spark: SparkSession,
+    rows: Long,
+    mapPartitions: Int
+  ): Seq[SparkListenerTaskEnd] = {
+    val tasks = ArrayBuffer.empty[SparkListenerTaskEnd]
+    val listener = new SparkListener {
+      override def onTaskEnd(event: SparkListenerTaskEnd): Unit = {
+        if (event.reason == Success) {
+          tasks.synchronized { tasks += event }
+        }
+      }
+    }
+    val sc = _spark.sparkContext
+    sc.addSparkListener(listener)
+    try {
+      val result = _spark.range(0, rows, 1, mapPartitions)
+        .groupBy((col("id") % 8).as("key"))
+        .agg(count("*"), sum("id"))
+        .collect()
+        .map(row => (row.getLong(0), row.getLong(1), row.getLong(2)))
+        .sortBy(_._1)
+      val rowsPerKey = rows / 8
+      val expected = (0L until 8L).map(key => (key, rowsPerKey, rowsPerKey * (key + 4 * (rowsPerKey - 1))))
+      result should contain theSameElementsInOrderAs expected
+      sc.listenerBus.waitUntilEmpty()
+      tasks.synchronized { tasks.toVector }
+    } finally {
+      sc.removeSparkListener(listener)
+    }
+  }
+
   private def generateKeyValueDataframe(_spark: SparkSession, nRows: Int,
     percentOfOnes: Int, numPartitions: Option[Int] = None): DataFrame = {
     val sqlImplicits = SparkAdapter.instance.sparkImplicits(_spark)
@@ -320,6 +417,23 @@ object YTsaurusShuffleTest {
   case class SourceRow(id: Long, value: Long)
 
   case class JoinResult(id: Long, value: Long, joined_id: Option[Long], joined_value: Option[Long])
+
+  object SmallShuffleLatency extends org.scalatest.Tag("SPYT-1283")
+
+  private val ReaderCallsPath = "spark.ytsaurus.test.readerCallsPath"
+
+  class CountingYtClientProvider extends YtClientProvider {
+    override def ytClient(conf: YtClientConfiguration,
+      rpcClientListener: Option[SpytRpcClientListener]): CompoundClient = {
+      val spyClient = Mockito.spy(YtClientProvider.ytClient(conf))
+      Mockito.doAnswer { invocation =>
+        val path = Paths.get(SparkEnv.get.conf.get(ReaderCallsPath))
+        Files.write(path, Array[Byte](1), StandardOpenOption.APPEND)
+        invocation.callRealMethod()
+      }.when(spyClient).createShuffleReader(any[CreateShuffleReader]())
+      spyClient
+    }
+  }
 
   class TestCommitShufflePartitionsListener extends CommitShufflePartitionsListener {
 

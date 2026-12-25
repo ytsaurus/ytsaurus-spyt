@@ -51,7 +51,12 @@ public class YTsaurusShuffleExecutorComponents implements ShuffleExecutorCompone
                 .setWriterIndex(mapIndex)
                 .setOverwriteExistingWriterData(true);
         int bufferSize = (Integer) sparkConf.get(YTSAURUS_SHUFFLE_WRITE_BUFFER_SIZE);
-        var writer = ytsaurusClient.createShuffleWriter(reqBuilder.build()).join();
+        var writer = ytsaurusClient.createShuffleWriter(reqBuilder.build());
+        // Push mode can replace the previous map output when it registers the writer.
+        // Pull mode registers the output at commit, so its writer can open while Spark spills.
+        if ((Boolean) sparkConf.get(YTSAURUS_SHUFFLE_PUSH_BASED_ENABLED)) {
+            writer.join();
+        }
         return new YTsaurusShuffleMapOutputWriter(writer, shuffleId, mapTaskId, numPartitions, rowSize(), bufferSize);
     }
 

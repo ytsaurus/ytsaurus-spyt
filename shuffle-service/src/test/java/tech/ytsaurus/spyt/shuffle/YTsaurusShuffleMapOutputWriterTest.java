@@ -148,4 +148,16 @@ class YTsaurusShuffleMapOutputWriterTest {
         assertEquals("b", payloadOf(rows.get(1)));
         assertArrayEquals(new long[]{1, 1}, lengths);
     }
+
+    @Test
+    void abortCancelsTheWriterOnceItOpens() {
+        var writerFuture = new CompletableFuture<AsyncWriter<UnversionedRow>>();
+        var writer = new YTsaurusShuffleMapOutputWriter(writerFuture, SHUFFLE_ID, MAP_ID, 1, 16, BUFFER_SIZE);
+
+        writer.abort(new IOException("Map task failed before the writer opened"));
+        writerFuture.complete(ytWriter);
+
+        verify(ytWriter).cancel();
+        verify(ytWriter, never()).finish();
+    }
 }

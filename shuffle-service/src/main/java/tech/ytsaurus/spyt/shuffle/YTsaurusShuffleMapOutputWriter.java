@@ -27,7 +27,7 @@ public class YTsaurusShuffleMapOutputWriter implements ShuffleMapOutputWriter {
                     .map(ServiceLoader.Provider::get)
                     .collect(Collectors.toList());
 
-    private final AsyncWriter<UnversionedRow> ytsaurusWriter;
+    private final CompletableFuture<AsyncWriter<UnversionedRow>> writerFuture;
     private final long shuffleId;
     private final long mapTaskId;
     private final int rowSize;
@@ -48,7 +48,18 @@ public class YTsaurusShuffleMapOutputWriter implements ShuffleMapOutputWriter {
             int numPartitions,
             int rowSize,
             int bufferSize) {
-        this.ytsaurusWriter = ytsaurusWriter;
+        this(CompletableFuture.completedFuture(ytsaurusWriter), shuffleId, mapTaskId, numPartitions, rowSize,
+                bufferSize);
+    }
+
+    public YTsaurusShuffleMapOutputWriter(
+            CompletableFuture<AsyncWriter<UnversionedRow>> writerFuture,
+            long shuffleId,
+            long mapTaskId,
+            int numPartitions,
+            int rowSize,
+            int bufferSize) {
+        this.writerFuture = writerFuture;
         this.shuffleId = shuffleId;
         this.mapTaskId = mapTaskId;
         this.rowSize = rowSize;
@@ -71,7 +82,7 @@ public class YTsaurusShuffleMapOutputWriter implements ShuffleMapOutputWriter {
             flushBuffer();
         }
         writeFuture.join();
-        ytsaurusWriter.finish().join();
+        writerFuture.join().finish().join();
         if (log.isTraceEnabled()) {
             log.trace(
                     "Bytes has been written for {} - {}; partition lengths are {}",
@@ -86,7 +97,7 @@ public class YTsaurusShuffleMapOutputWriter implements ShuffleMapOutputWriter {
 
     @Override
     public void abort(Throwable error) {
-        ytsaurusWriter.cancel();
+        writerFuture.thenAccept(AsyncWriter::cancel);
     }
 
     private List<UnversionedRow> newBuffer() {
@@ -103,7 +114,7 @@ public class YTsaurusShuffleMapOutputWriter implements ShuffleMapOutputWriter {
 
     private void flushBuffer() {
         writeFuture.join();
-        writeFuture = ytsaurusWriter.write(buffer);
+        writeFuture = writerFuture.join().write(buffer);
     }
 
     private class YTsaurusShufflePartitionWriter implements ShufflePartitionWriter {

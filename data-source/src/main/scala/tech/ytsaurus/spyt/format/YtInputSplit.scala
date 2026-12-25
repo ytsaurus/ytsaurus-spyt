@@ -164,15 +164,30 @@ object YtInputSplit {
     filterPushdownConfig: FilterPushdownConfig, fromPlanning: Boolean = false, tablePath: String = "")
     (implicit ytLog: YtLogger = YtLogger.noop): Seq[TupleSegment] = {
 
-    criteriaForSegments(preparePushedFilters(single, pushedFilters, filterPushdownConfig), keys,
-      filterPushdownConfig, fromPlanning, tablePath, Map.empty)
+    if (pushedFilters.map.values().asScala.exists(_.isEmpty)) {
+      Nil
+    } else {
+      val filters = if (filterPushdownConfig.mergeAdjacentEnabled) {
+        pushedFilters.mergeAdjacentSegments
+      } else {
+        pushedFilters
+      }
+      criteriaForSegments(filters, keys, filterPushdownConfig, fromPlanning, tablePath, Map.empty,
+        unionOnOverflow = single)
+    }
   }
 
-  private def criteriaForSegments(filters: SegmentSet, keys: Seq[Option[String]], config: FilterPushdownConfig,
-    fromPlanning: Boolean, tablePath: String, summaries: Map[String, SegmentSummary])
+  private def criteriaForSegments(
+    filters: SegmentSet,
+    keys: Seq[Option[String]],
+    config: FilterPushdownConfig,
+    fromPlanning: Boolean,
+    tablePath: String,
+    summaries: Map[String, SegmentSummary],
+    unionOnOverflow: Boolean = false)
     (implicit ytLog: YtLogger = YtLogger.noop): Seq[TupleSegment] = {
     val rawYPathFilterSegments = recursiveGetFilterSegmentsImpl(
-      filters, keys.toList.flatten, config.ytPathCountLimit, fromPlanning, tablePath, summaries)(ytLog)
+      filters, keys.toList.flatten, config.ytPathCountLimit, fromPlanning, tablePath, summaries, unionOnOverflow)(ytLog)
       .map(_.toMap)
 
     getTupleSegmentRanges(rawYPathFilterSegments, keys)
@@ -193,17 +208,6 @@ object YtInputSplit {
 
   private lazy val emptyRange: RangeCriteria = {
     new Range(getRangeLimit(TuplePoint(Seq(PInfinity()))), getRangeLimit(TuplePoint(Seq(MInfinity()))))
-  }
-
-  private def preparePushedFilters(single: Boolean, pushedFilters: SegmentSet,
-    filterPushdownConfig: FilterPushdownConfig): SegmentSet = {
-    if (single) {
-      pushedFilters.simplifySegments
-    } else if (filterPushdownConfig.mergeAdjacentEnabled) {
-      pushedFilters.mergeAdjacentSegments
-    } else {
-      pushedFilters
-    }
   }
 
   private val reportedBailouts = ConcurrentHashMap.newKeySet[String]()
@@ -247,8 +251,14 @@ object YtInputSplit {
   }
 
   @tailrec
-  private def recursiveGetFilterSegmentsImpl(filterSegments: SegmentSet, keys: List[String], pathCountLimit: Int,
-    fromPlanning: Boolean, tablePath: String, summaries: Map[String, SegmentSummary],
+  private def recursiveGetFilterSegmentsImpl(
+    filterSegments: SegmentSet,
+    keys: List[String],
+    pathCountLimit: Int,
+    fromPlanning: Boolean,
+    tablePath: String,
+    summaries: Map[String, SegmentSummary],
+    unionOnOverflow: Boolean = false,
     result: List[List[(String, Segment)]] = List(Nil))
     (implicit ytLog: YtLogger = YtLogger.noop): List[List[(String, Segment)]] = {
     keys match {
@@ -257,19 +267,26 @@ object YtInputSplit {
           val segments = filterSegments.map.get(headKey)
           val summary = summaries.get(headKey)
           val segmentCount = summary.fold(segments.size)(_.size)
-          if (segmentCount * result.size > pathCountLimit) {
-            logPushdownLimitExceeded(tablePath, headKey, tailKeys, segmentCount, result, pathCountLimit,
-              fromPlanning)
-            ytLog.debug(s"YtInputSplit got more than ${pathCountLimit} segments and stopped")
-            val covering = summary.fold(Segment(segments.map(_.left).min, segments.map(_.right).max))(_.covering)
-            result.map(res => ((headKey, covering) +: res).reverse)
+          if (segmentCount.toLong * result.size > pathCountLimit) {
+            if (unionOnOverflow) {
+              val covering = filterSegments.map.asScala.iterator.map { case (key, keySegments) =>
+                key -> new SegmentSummary(keySegments).covering
+              }.toList
+              List(covering)
+            } else {
+              logPushdownLimitExceeded(tablePath, headKey, tailKeys, segmentCount, result, pathCountLimit,
+                fromPlanning)
+              ytLog.debug(s"YtInputSplit got more than ${pathCountLimit} segments and stopped")
+              val covering = summary.getOrElse(new SegmentSummary(segments)).covering
+              result.map(res => ((headKey, covering) +: res).reverse)
+            }
           } else {
             recursiveGetFilterSegmentsImpl(filterSegments, tailKeys, pathCountLimit, fromPlanning, tablePath,
-              summaries, result.flatMap(res => segments.map((headKey, _) +: res)))
+              summaries, unionOnOverflow, result.flatMap(res => segments.map((headKey, _) +: res)))
           }
         } else {
           recursiveGetFilterSegmentsImpl(filterSegments, tailKeys, pathCountLimit, fromPlanning, tablePath,
-            summaries, result)
+            summaries, unionOnOverflow, result)
         }
       case Nil =>
         result.map(_.reverse)

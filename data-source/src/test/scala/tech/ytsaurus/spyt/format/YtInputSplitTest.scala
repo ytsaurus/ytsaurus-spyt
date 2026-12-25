@@ -14,6 +14,7 @@ import tech.ytsaurus.spyt.format.YPathUtils.RichRangeCriteria
 import tech.ytsaurus.spyt.format.YtInputSplit.{getKeyFilterSegments, pushdownFiltersToYPath}
 import tech.ytsaurus.spyt.wrapper.YtWrapper
 import tech.ytsaurus.spyt.wrapper.table.OptimizeMode
+import tech.ytsaurus.core.cypress.{RangeLimit, YPath}
 import tech.ytsaurus.core.tables.{ColumnValueType, TableSchema}
 import tech.ytsaurus.spyt.common.utils.Segment.Segment
 import tech.ytsaurus.spyt.common.utils.{MInfinity, PInfinity, RealValue, Segment, SegmentSet}
@@ -424,7 +425,7 @@ class YtInputSplitTest extends YtInputSplitTestBase {
     val baseYPath = file.delegate.ypath.withColumns(keyColumns: _*)
     val config = FilterPushdownConfig(enabled = true, unionEnabled = true, mergeAdjacentEnabled = true,
       ytPathCountLimit = 5)
-    pushdownFiltersToYPath(single = false, exampleSet1, keyColumns.map(Some(_)), config, baseYPath).toString shouldBe
+    val exactPath =
       """<"ranges"=
         |[{"lower_limit"={"row_index"=2;"key"=[<"type"="min";>#;2;];};
         |"upper_limit"={"row_index"=5;"key"=[5;20;<"type"="max";>#;];};};
@@ -432,11 +433,54 @@ class YtInputSplitTest extends YtInputSplitTestBase {
         |"upper_limit"={"row_index"=5;"key"=[<"type"="max";>#;];};};];
         |"columns"=["a";"b";];>//dir/path""".stripMargin.replaceAll("\n", "")
 
-    pushdownFiltersToYPath(single = true, exampleSet1, keyColumns.map(Some(_)), config, baseYPath).toString shouldBe
+    Seq(false, true).foreach { single =>
+      pushdownFiltersToYPath(single, exampleSet1, keyColumns.map(Some(_)), config, baseYPath).toString shouldBe
+        exactPath
+    }
+
+    pushdownFiltersToYPath(single = true, exampleSet1, keyColumns.map(Some(_)), config.copy(ytPathCountLimit = 1),
+      baseYPath).toString shouldBe
       """<"ranges"=
         |[{"lower_limit"={"row_index"=2;"key"=[<"type"="min";>#;2;];};
         |"upper_limit"={"row_index"=5;"key"=[<"type"="max";>#;];};};];
         |"columns"=["a";"b";];>//dir/path""".stripMargin.replaceAll("\n", "")
+  }
+
+  it should "preserve an empty key range with union pushdown enabled" in {
+    val baseYPath = YPath.simple("//dir/path").withRange(RangeLimit.key(), RangeLimit.key())
+    val segments = expressionToSegmentSet(And(In("id", Array[Any](1L, 2L, 3L)), GreaterThan("id", 5L)))
+    val config = FilterPushdownConfig(enabled = true, unionEnabled = true, mergeAdjacentEnabled = false,
+      ytPathCountLimit = 100)
+
+    val path = pushdownFiltersToYPath(single = true, segments, Seq(Some("id")), config, baseYPath,
+      fromPlanning = true)
+    val ranges = path.getRanges.asScala.map(_.toRange)
+
+    ranges.map(range => (range.lower.key.asScala.toSeq, range.upper.key.asScala.toSeq)).toSeq shouldBe Seq(
+      (Seq(YtInputSplit.prepareKey(PInfinity())), Seq(YtInputSplit.prepareKey(MInfinity()))))
+  }
+
+  it should "preserve disjoint key ranges with union pushdown until the path count limit is exceeded" in {
+    val baseYPath = YPath.simple("//dir/path").withRange(RangeLimit.key(), RangeLimit.key())
+    val values = Seq(2200000L, 13200000L, 26400000L, 39600000L)
+    val segments = expressionToSegmentSet(In("value", values.toArray[Any]))
+    val config = FilterPushdownConfig(enabled = true, unionEnabled = true, mergeAdjacentEnabled = false,
+      ytPathCountLimit = values.size)
+    val keyNodes = values.map(value => YtInputSplit.prepareKey(RealValue(value)))
+    val maxKey = YtInputSplit.prepareKey(PInfinity())
+
+    def rangeBounds(path: YPath) = path.getRanges.asScala.map { criteria =>
+      val range = criteria.toRange
+      (range.lower.key.asScala.toSeq, range.upper.key.asScala.toSeq)
+    }.toSeq
+
+    val coveringPath = pushdownFiltersToYPath(single = true, segments, Seq(Some("value")),
+      config.copy(ytPathCountLimit = values.size - 1), baseYPath, fromPlanning = true)
+    rangeBounds(coveringPath) shouldBe Seq((Seq(keyNodes.head), Seq(keyNodes.last, maxKey)))
+
+    val exactPath = pushdownFiltersToYPath(single = true, segments, Seq(Some("value")), config, baseYPath,
+      fromPlanning = true)
+    rangeBounds(exactPath) shouldBe keyNodes.map(key => (Seq(key), Seq(key, maxKey)))
   }
 
   private val atomicSchema = TableSchema.builder()

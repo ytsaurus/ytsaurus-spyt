@@ -140,7 +140,7 @@ case class YtScan(
       dataSchema, readDataSchema, readPartitionSchema,
       options.asScala.toMap ++ keyPartitionedOptions,
       effectiveFilterSegments, filterPushdownConf, YtDynTableLoggerConfig.fromSpark(sparkSession),
-      YtReadSettingsFactory.fromSpark(sparkSession)
+      YtReadSettingsFactory.fromSpark(sparkSession).copy(unordered = keyPartitionsHint.isEmpty)
     )
     SparkAdapter.instance.createYtPartitionReaderFactory(adapter)
   }

@@ -1,6 +1,7 @@
 package tech.ytsaurus.spyt.format.optimizer
 
 import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode
 import org.apache.spark.sql.execution.exchange.{ReusedExchangeExec, ShuffleExchangeExec}
 import org.apache.spark.sql.execution.joins.SortMergeJoinExec
@@ -10,13 +11,24 @@ import org.apache.spark.sql.internal.SQLConf.{CODEGEN_FACTORY_MODE, WHOLESTAGE_C
 import org.mockito.scalatest.MockitoSugar
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+
+import tech.ytsaurus.client.TableReader
+import tech.ytsaurus.client.request.ReadTable
 import tech.ytsaurus.core.tables.{ColumnValueType, TableSchema}
+import tech.ytsaurus.rpcproxy.TReqReadTable
 import tech.ytsaurus.spyt._
+import tech.ytsaurus.spyt.format.StatisticsReporter
 import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration
 import tech.ytsaurus.spyt.test.{DynTableTestUtils, LocalSpark, TestUtils, TmpDir}
+import tech.ytsaurus.spyt.wrapper.YtWrapper
+import tech.ytsaurus.spyt.wrapper.cypress.YtAttributes
+import tech.ytsaurus.typeinfo.TiType
+import tech.ytsaurus.ysontree.{YTree, YTreeNode}
 
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
+import scala.jdk.CollectionConverters._
 
 class YtSortedTableJoinTest extends AnyFlatSpec with Matchers with LocalSpark with TmpDir
   with MockitoSugar with DynTableTestUtils with TestUtils {
@@ -99,6 +111,30 @@ class YtSortedTableJoinTest extends AnyFlatSpec with Matchers with LocalSpark wi
     fakeShuffles
   }
 
+  private def withUnorderedReadReturning(path: String, ids: Seq[Long])(body: => Unit): Unit = {
+    val tablePaths = Set(path, s"#${YtWrapper.attribute(path, YtAttributes.id).stringValue()}")
+    withSpyYt(spark, Some(StatisticsReporter)) { spyYt =>
+      doAnswer { builder: ReadTable.BuilderBase[InternalRow, _] =>
+        val request = builder.build()
+        val isTargetTable = tablePaths.contains(request.getYPath.justPath().toString)
+        if (isTargetTable && request.writeTo(TReqReadTable.newBuilder()).getUnordered) {
+          val reader = mock[TableReader[InternalRow]]
+          val ready = CompletableFuture.completedFuture[Void](null)
+          when(reader.canRead).thenReturn(true, false)
+          when(reader.readyEvent()).thenReturn(ready)
+          when(reader.read()).thenReturn(ids.map(id => InternalRow(id)).asJava)
+          when(reader.getDataStatistics).thenReturn(null)
+          when(reader.close()).thenReturn(ready)
+          CompletableFuture.completedFuture(reader)
+        } else {
+          spyYt.readTable(request)
+        }
+      }.when(spyYt).readTable(any[ReadTable.BuilderBase[InternalRow, _]])
+
+      body
+    }
+  }
+
   it should "be disabled when key partitioning didn't work" in {
     withConfs(conf) {
       // union limit is 2, but here 4 partitions was merged
@@ -130,6 +166,36 @@ class YtSortedTableJoinTest extends AnyFlatSpec with Matchers with LocalSpark wi
       findNotProcessedJoin(res).length shouldBe 0
       findProcessedOneSideJoin(res).length shouldBe 0
       findProcessedBothSideJoin(res).length shouldBe 1
+    }
+  }
+
+  it should "keep both matching keys when one partition spans two YT chunks" in {
+    withConfs(conf) {
+      val schema = TableSchema.builder().setStrict(true).setUniqueKeys(true).addKey("id", TiType.int64()).build()
+      val attributes = Map[String, YTreeNode](
+        "schema" -> schema.toYTree,
+        "optimize_for" -> YTree.stringNode("scan"),
+        "chunk_merger_mode" -> YTree.stringNode("none"))
+      val left = s"$tmpPath/left"
+      val right = s"$tmpPath/right"
+      YtWrapper.createDir(tmpPath)
+      Seq(left, right).foreach { path =>
+        YtWrapper.createTable(path, attributes.asJava, None, ignoreExisting = false)
+      }
+      overwriteTableFromYson(Seq("{id=0}", "{id=1}"), left, schema, append = true)
+      overwriteTableFromYson(Seq("{id=0}"), right, schema, append = true)
+      overwriteTableFromYson(Seq("{id=1}"), right, schema, append = true)
+      YtWrapper.chunkCount(left) shouldBe 1
+      YtWrapper.chunkCount(right) shouldBe 2
+
+      val read = spark.read.option("readParallelism", "1")
+      val query = read.yt(left).join(read.yt(right), "id")
+      findProcessedBothSideJoin(query) should have size 1
+
+      withUnorderedReadReturning(right, Seq(1L, 0L)) {
+        val ids = query.collect().map(_.getLong(0)).sorted.toSeq
+        ids shouldBe Seq(0L, 1L)
+      }
     }
   }
 

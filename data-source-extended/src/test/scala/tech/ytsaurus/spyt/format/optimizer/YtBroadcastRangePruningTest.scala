@@ -102,13 +102,7 @@ class YtBroadcastRangePruningTest extends AnyFlatSpec with Matchers with LocalSp
         result.collect().toSeq shouldBe Seq.fill(4)(Row(9L))
         result.queryExecution.executedPlan.toString should include ("might_contain")
         val factScans = scans(result.queryExecution.executedPlan).filter(_.output.exists(_.name == "fact"))
-        if (enabled) {
-          pendingUntilFixed {
-            factScans.map(_.metrics("numOutputRows").value) shouldBe Seq(expectedRead)
-          }
-        } else {
-          factScans.map(_.metrics("numOutputRows").value) shouldBe Seq(expectedRead)
-        }
+        factScans.map(_.metrics("numOutputRows").value) shouldBe Seq(expectedRead)
       }
     }
   }

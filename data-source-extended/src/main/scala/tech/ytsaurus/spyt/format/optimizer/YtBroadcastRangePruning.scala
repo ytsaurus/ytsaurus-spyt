@@ -7,7 +7,7 @@ import org.apache.spark.sql.catalyst.plans.Inner
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.connector.read.Scan
 import org.apache.spark.sql.execution.{FilterExec, ProjectExec, SparkPlan, UnionExec}
-import org.apache.spark.sql.execution.adaptive.BroadcastQueryStageExec
+import org.apache.spark.sql.execution.adaptive.{BroadcastQueryStageExec, QueryStageExec}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.joins.BroadcastHashJoinExec
 import org.apache.spark.sql.types.LongType
@@ -62,7 +62,10 @@ class YtBroadcastRangePruning(session: SparkSession) extends Rule[SparkPlan] {
   }
 
   private def hasBloomFilter(plan: SparkPlan): Boolean = {
-    plan.exists(_.expressions.exists(_.exists(_.isInstanceOf[BloomFilterMightContain])))
+    plan.exists {
+      case stage: QueryStageExec => hasBloomFilter(stage.plan)
+      case node => node.expressions.exists(_.exists(_.isInstanceOf[BloomFilterMightContain]))
+    }
   }
 
   private def pruneScan(plan: SparkPlan, key: Attribute, addFilter: AddFilter): SparkPlan = plan match {

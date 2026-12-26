@@ -145,6 +145,8 @@ class YsonDecoder(bytes: Array[Byte], dataType: IndexedDataType) extends YsonBas
           case ByteType => parseVarInt64.toByte
           case ShortType => parseVarInt64.toShort
           case IntegerType => parseVarInt64.toInt
+          case FloatType => parseVarInt64.toFloat
+          case DoubleType => parseVarInt64.toDouble
           case BinaryType => first +: parseInt64AsBytes
           case _: Date32Type => parseVarInt64.toInt
           case _ => parseVarInt64
@@ -153,6 +155,7 @@ class YsonDecoder(bytes: Array[Byte], dataType: IndexedDataType) extends YsonBas
         dataType.sparkDataType match {
           case LongType => parseUInt64
           case IntegerType => parseUInt64.toInt
+          case FloatType => java.lang.Float.parseFloat(java.lang.Long.toUnsignedString(parseUInt64))
           case DoubleType => java.lang.Double.parseDouble(java.lang.Long.toUnsignedString(parseUInt64))
           case BinaryType => first +: parseInt64AsBytes
           case _: DecimalType => YTsaurusTypes.longToUnsignedDecimal(parseUInt64)

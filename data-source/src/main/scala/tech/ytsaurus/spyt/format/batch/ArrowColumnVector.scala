@@ -376,7 +376,7 @@ class ArrowColumnVector(dataType: IndexedDataType,
     }
 
     override def getBoolean(rowId: Int): Boolean = getImpl(rowId, BooleanType)
-    override def getFloat(rowId: Int): Float = getDouble(rowId).toFloat
+    override def getFloat(rowId: Int): Float = getImpl(rowId, FloatType)
     override def getDouble(rowId: Int): Double = getImpl(rowId, DoubleType)
     override def getUTF8String(rowId: Int): UTF8String = getImpl(rowId, StringType)
     override def getByte(rowId: Int): Byte = getLong(rowId).toByte

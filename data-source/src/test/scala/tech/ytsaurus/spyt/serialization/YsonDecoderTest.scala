@@ -2,7 +2,7 @@ package tech.ytsaurus.spyt.serialization
 
 import java.io.ByteArrayInputStream
 import org.apache.spark.sql.catalyst.InternalRow
-import org.apache.spark.sql.catalyst.util.GenericArrayData
+import org.apache.spark.sql.catalyst.util.{ArrayData, GenericArrayData}
 import org.apache.spark.sql.types.{StringType, _}
 import org.apache.spark.unsafe.types.UTF8String
 import org.scalatest.flatspec.AnyFlatSpec
@@ -12,7 +12,7 @@ import IndexedDataType.StructFieldMeta
 import tech.ytsaurus.spyt.serializers.SchemaConverter
 import tech.ytsaurus.spyt.types.YTsaurusTypes
 import tech.ytsaurus.yson.YsonTags._
-import tech.ytsaurus.ysontree.YTreeBinarySerializer
+import tech.ytsaurus.ysontree.{YTreeBinarySerializer, YTreeTextSerializer}
 
 import scala.io.Source
 import scala.jdk.CollectionConverters._
@@ -143,6 +143,22 @@ class YsonDecoderTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyC
     result.getLong(0) shouldEqual expected
   }
 
+  Seq(
+    "[1.5;0;2.5]" -> Array(1.5, 0.0, 2.5),
+    "[1.5;0.0;2.5]" -> Array(1.5, 0.0, 2.5),
+    "[1.5;7;2.5]" -> Array(1.5, 7.0, 2.5),
+    "[7u;9223372036854775808u;18446744073709551615u]" -> Array(7.0, math.pow(2, 63), math.pow(2, 64)),
+    "[-7;1.5;42]" -> Array(-7.0, 1.5, 42.0)
+  ).foreach { case (yson, expected) =>
+    it should s"decode $yson as Array[Float]" in {
+      decodeArray(yson, FloatType).toFloatArray() shouldEqual expected.map(_.toFloat)
+    }
+
+    it should s"decode $yson as Array[Double]" in {
+      decodeArray(yson, DoubleType).toDoubleArray() shouldEqual expected
+    }
+  }
+
   it should "decode uint64 null values" in {
     val bytes = Array[Byte](91, 6, 3, 59, 93)
     val expected = YTreeBinarySerializer.deserialize(new ByteArrayInputStream(bytes))
@@ -183,6 +199,12 @@ class YsonDecoderTest extends AnyFlatSpec with Matchers with ScalaCheckPropertyC
     val result = YsonDecoder.decode(bytes, IndexedDataType.AtomicType(YTsaurusTypes.UINT64_DEC_TYPE))
 
     result shouldEqual Decimal("18446744073709551358")
+  }
+
+  private def decodeArray(yson: String, elementType: DataType): ArrayData = {
+    val bytes = YTreeTextSerializer.deserialize(yson).toBinary
+    val schema = SchemaConverter.indexedDataType(ArrayType(elementType))
+    YsonDecoder.decode(bytes, schema).asInstanceOf[ArrayData]
   }
 
   private def readBytes(fileName: String): Array[Byte] = {

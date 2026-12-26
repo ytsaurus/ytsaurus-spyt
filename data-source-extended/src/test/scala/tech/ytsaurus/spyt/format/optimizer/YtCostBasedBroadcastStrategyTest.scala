@@ -2,13 +2,17 @@ package tech.ytsaurus.spyt.format.optimizer
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.optimizer.BuildRight
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.joins.BroadcastHashJoinExec
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import tech.ytsaurus.core.tables.{ColumnValueType, TableSchema}
-import tech.ytsaurus.spyt.YtReader
-import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.Read.{CompositeBroadcastMaxBytes, KeyOnlyBroadcastMaxBytes}
+import tech.ytsaurus.spyt.{SparkVersionUtils, YtReader}
+import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.Read.KeyColumnsFilterPushdown
+import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.Read.{
+  CompositeBroadcastMaxBytes, KeyOnlyBroadcastMaxBytes, YtPartitioningEnabled}
 import tech.ytsaurus.spyt.test.{LocalSpark, TestUtils, TmpDir}
 
 import java.util.UUID
@@ -97,6 +101,65 @@ class YtCostBasedBroadcastStrategyTest extends AnyFlatSpec with Matchers with Lo
       val computed = spark.sql(s"SELECT p.k $from JOIN $source b ON p.k = b.k + 1")
       computed.queryExecution.executedPlan.collect { case j: BroadcastHashJoinExec => j } shouldBe empty
     }
+  }
+
+  it should "skip over-budget runtime ranges for a composite broadcast join and preserve its rows" in {
+    assume(SparkVersionUtils.greaterThanOrEqual("4.2.0"))
+    val probePath = s"$testDir/sorted_probe"
+    val buildPath = s"$testDir/runtime_filter_build"
+    val probeSchema = TableSchema.builder().setUniqueKeys(false).addKey("client_id", ColumnValueType.INT64).build()
+    val buildSchema = TableSchema.builder()
+      .addValue("client_id", ColumnValueType.INT64)
+      .addValue("selected", ColumnValueType.INT64)
+      .build()
+    val probeKeys = ((0L to 500L) :+ 118L).sorted
+    writeTableFromYson(probeKeys.map(key => s"{client_id=$key}"), probePath, probeSchema)
+    val buildRows = Seq(17L, 118L, 118L, 219L, 320L).map(key => s"{client_id=$key;selected=1}")
+    writeTableFromYson(buildRows :+ "{client_id=421;selected=0}", buildPath, buildSchema)
+
+    val dppEnabled = "spark.sql.optimizer.dynamicPartitionPruning.enabled"
+    val commonConf = Map(
+      s"spark.yt.${CompositeBroadcastMaxBytes.name}" -> "67108864",
+      s"spark.yt.${YtPartitioningEnabled.name}" -> "true",
+      s"spark.yt.${KeyColumnsFilterPushdown.Enabled.name}" -> "true",
+      s"spark.yt.${KeyColumnsFilterPushdown.DirectBroadcastPruningEnabled.name}" -> "false",
+      s"spark.yt.${KeyColumnsFilterPushdown.UnionBroadcastPruningEnabled.name}" -> "false")
+
+    def run(dpp: Boolean, limit: Int): (Seq[Row], Long) = {
+      val limitKey = s"spark.yt.${KeyColumnsFilterPushdown.RuntimeInValueLimit.name}"
+      withConfs(commonConf ++ Map(dppEnabled -> dpp.toString, limitKey -> limit.toString)) {
+        spark.read.yt(probePath).createOrReplaceTempView("pruning_probe")
+        spark.read.yt(buildPath).createOrReplaceTempView("pruning_build")
+        val query = spark.sql(
+          """WITH probe AS (
+            |  SELECT client_id, CAST(pmod(client_id, 32) AS INT) AS bucket FROM pruning_probe WHERE client_id >= 17
+            |), build AS (
+            |  SELECT client_id, CAST(pmod(client_id, 32) AS INT) AS bucket FROM pruning_build WHERE selected = 1
+            |)
+            |SELECT p.client_id FROM probe p JOIN build b ON p.client_id = b.client_id AND p.bucket = b.bucket
+            |""".stripMargin)
+        val plan = query.queryExecution.executedPlan
+        val joins = plan.collect { case join: BroadcastHashJoinExec => join }
+        joins should have size 1
+        joins.head.buildSide shouldBe BuildRight
+        joins.head.leftKeys should have size 2
+        val scans = joins.head.left.collect { case scan: BatchScanExec => scan }
+        scans should have size 1
+        scans.head.runtimeFilters.nonEmpty shouldBe dpp
+        val rows = query.collect().toSeq
+        (rows, scans.head.metrics("numOutputRows").value)
+      }
+    }
+
+    val (baseline, baselineRead) = run(dpp = false, limit = 3)
+    val (pruned, prunedRead) = run(dpp = true, limit = 4)
+    val (fallback, fallbackRead) = run(dpp = true, limit = 3)
+    baseline should contain theSameElementsAs Seq(Row(17L), Row(118L), Row(118L), Row(118L), Row(118L),
+      Row(219L), Row(320L))
+    pruned should contain theSameElementsAs baseline
+    fallback should contain theSameElementsAs baseline
+    prunedRead should be < baselineRead
+    fallbackRead shouldBe baselineRead
   }
 
   Seq("spark.driver.maxResultSize" -> "96", "spark.driver.memory" -> "2m").foreach { case (setting, limit) =>

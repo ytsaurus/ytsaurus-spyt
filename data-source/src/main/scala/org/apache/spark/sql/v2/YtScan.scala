@@ -10,7 +10,7 @@ import org.apache.spark.sql.connector.read.partitioning.{KeyGroupedPartitioning,
 import org.apache.spark.sql.connector.read.{PartitionReaderFactory, Statistics, SupportsReportPartitioning, SupportsRuntimeFiltering}
 import org.apache.spark.sql.execution.datasources.v2.FileScan
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionDirectory, PartitionedFile, PartitioningAwareFileIndex}
-import org.apache.spark.sql.sources.Filter
+import org.apache.spark.sql.sources.{And, Filter, In, Or}
 import org.apache.spark.sql.types.{AtomicType, StructType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.v2.YtFilePartition.tryGetKeyPartitions
@@ -23,6 +23,7 @@ import tech.ytsaurus.core.tables.ColumnValueType
 import tech.ytsaurus.spyt.SparkAdapter
 import tech.ytsaurus.spyt.common.utils.{ExpressionTransformer, Point, RealValue, SegmentSet}
 import tech.ytsaurus.spyt.format.StatisticsReporter
+import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.Read.KeyColumnsFilterPushdown.RuntimeInValueLimit
 import tech.ytsaurus.spyt.format.conf.SparkYtConfiguration.YtReadSettingsFactory
 import tech.ytsaurus.spyt.format.conf.{FilterPushdownConfig, KeyPartitioningConfig, SparkYtConfiguration, YtTableSparkSettings}
 import tech.ytsaurus.spyt.fs.YtHadoopPath
@@ -58,6 +59,7 @@ case class YtScan(
 
   private val filterPushdownConf = FilterPushdownConfig(sparkSession)
   private val keyPartitioningConf = KeyPartitioningConfig(sparkSession)
+  private val runtimeInValueLimit = math.max(0, sparkSession.ytConf(RuntimeInValueLimit))
 
   @transient private var runtimeFilterSegments: SegmentSet = SegmentSet()
 
@@ -106,6 +108,14 @@ case class YtScan(
 
   override def filter(filters: Array[Filter]): Unit = {
     implicit val ytLog: YtLogger = pushdownYtLog
+    val exceedsLimit = filters.iterator.map(YtScan.countInValues).scanLeft(0L)(_ + _).exists(_ > runtimeInValueLimit)
+    if (exceedsLimit) {
+      ytLog.debug(s"Skipping runtime filters in YtScan: total IN value count exceeds the limit of $runtimeInValueLimit")
+      runtimeFilterSegments = SegmentSet()
+      cachedPartitions = None
+      return
+    }
+
     val newRuntimeSegments = ExpressionTransformer.filtersToSegmentSet(filters.toSeq)
     if (pushdownLoggerConfig.isDefined) {
       val logInfo = Map(
@@ -305,6 +315,13 @@ case class YtScan(
 
 object YtScan {
   private val log = LoggerFactory.getLogger(getClass)
+
+  private def countInValues(filter: Filter): Long = filter match {
+    case In(_, values) => values.length.toLong
+    case And(left, right) => countInValues(left) + countInValues(right)
+    case Or(left, right) => countInValues(left) + countInValues(right)
+    case _ => 0L
+  }
 
   private def fetchKeyBounds(
     spark: SparkSession,

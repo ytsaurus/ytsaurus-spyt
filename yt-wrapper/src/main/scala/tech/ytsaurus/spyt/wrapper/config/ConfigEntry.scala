@@ -22,6 +22,9 @@ class ConfigEntry[T : ValueAdapter](val name: String,
 
   private val valueAdapter = implicitly[ValueAdapter[T]]
 
+  /** Human-readable description of the setting's behavior, when provided. */
+  def doc: Option[String] = None
+
   def get(value: String): T = valueAdapter.get(value)
 
   def get(value: Option[String]): Option[T] = value.map(get).orElse(default)

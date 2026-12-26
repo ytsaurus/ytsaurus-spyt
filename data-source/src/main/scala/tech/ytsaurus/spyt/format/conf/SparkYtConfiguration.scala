@@ -121,6 +121,12 @@ object SparkYtConfiguration {
       case object MergeAdjacentEnabled extends ConfigEntry[Boolean](s"$prefix.mergeAdjacent.enabled", Some(false))
 
       case object YtPathCountLimit extends ConfigEntry[Int](s"$prefix.ytPathCount.limit", Some(100))
+
+      case object RuntimeInValueLimit extends ConfigEntry[Int](s"$prefix.runtimeInValueLimit", Some(10000)) {
+        override val doc: Option[String] = Some(
+          "Maximum total IN values in one runtime filter call. Above this limit, the scan skips runtime filters " +
+            "before building ranges and keeps static filters. Zero skips runtime filters with any IN values.")
+      }
     }
 
     case object Transactional extends ConfigEntry[Boolean](s"$prefix.transactional", Some(true))

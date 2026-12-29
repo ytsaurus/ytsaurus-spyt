@@ -1,11 +1,12 @@
 import pytest
 from common.helpers import assert_items_equal
 from pyspark.sql import Row
-from pyspark.sql.functions import udf
-from pyspark.sql.types import StructType, StructField, StringType
+from pyspark.sql.functions import pandas_udf, udf
+from pyspark.sql.types import BinaryType, StructType, StructField, StringType
 from spyt.types import Date32, Datetime64, Timestamp64, Interval64, Date32Type, Datetime64Type, Timestamp64Type, \
     Interval64Type, Datetime, DatetimeType, MIN_DATE32, MIN_DATETIME64, MIN_TIMESTAMP64, MIN_INTERVAL64, MAX_DATE32, \
-    MAX_DATETIME64, MAX_TIMESTAMP64, MAX_INTERVAL64, YsonType, Yson
+    MAX_DATETIME64, MAX_TIMESTAMP64, MAX_INTERVAL64, UInt64Type, YsonType, Yson
+from spyt.utils import check_spark_version
 from utils import SPARK_HAS_VARIANT
 from yt.wrapper.format import RowsIterator
 
@@ -78,6 +79,38 @@ def test_read_uint64_type(yt_client, tmp_dir, local_session):
         Row(id=18446744073709551615, value="value 6"),
         Row(id=None, value="value 7")
     ])
+
+
+@pytest.mark.skipif(check_spark_version(less_than="4.2.0"), reason="Columnar Python UDF input requires Spark 4.2")
+def test_pandas_udf_with_uint64_pass_through(yt_client, tmp_dir, local_session):
+    from pandas import Series
+
+    local_session.conf.set("spark.sql.execution.arrow.pythonUDF.columnarInput.enabled", "true")
+    local_session.conf.set("spark.hadoop.yt.read.arrow.enabled", "true")
+    table_path = f"{tmp_dir}/uint64_pandas_udf"
+    yt_client.create("table", table_path, attributes={
+        "optimize_for": "scan",
+        "schema": [{"name": "k", "type": "uint64"}, {"name": "v", "type": "any"}],
+    })
+    keys = [1, 2**64 - 1, None]
+    yt_client.write_table(table_path, [{"k": key, "v": [1.5, 0.0, 2.5]} for key in keys])
+
+    @pandas_udf("long")
+    def length(values: Series) -> Series:
+        return values.map(len)
+
+    df = local_session.read.schema_hint({"v": BinaryType()}).yt(table_path)
+    result = df.select(df.k, length("v").alias("length"))
+    assert isinstance(result.schema["k"].dataType, UInt64Type)
+    assert_items_equal(result.collect(), [Row(k=key, length=32) for key in keys])
+
+    plan = result._jdf.queryExecution().executedPlan()
+    node = local_session._jvm.org.apache.spark.sql.execution.ExplainUtils.stripAQEPlan(plan)
+    while node.nodeName() != "ArrowEvalPython":
+        children = node.children()
+        assert children.size() == 1
+        node = children.head()
+    assert node.supportsColumnar()
 
 
 def test_join_tables_with_uint64_type(yt_client, tmp_dir, local_session):

@@ -1,6 +1,6 @@
 package tech.ytsaurus.spyt.format.optimizer
 
-import org.apache.spark.sql.catalyst.expressions.{Attribute, OuterReference, SubqueryExpression}
+import org.apache.spark.sql.catalyst.expressions.{Alias, Attribute, AttributeSet, OuterReference, SubqueryExpression}
 import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression, Average, Count, Max, Min, Sum}
 import org.apache.spark.sql.catalyst.plans.logical._
 import org.apache.spark.sql.catalyst.rules.Rule
@@ -23,22 +23,55 @@ private[spyt] class YtSharedAggregateCte(enabled: () => Boolean, isYtTable: Tabl
 
     val references = plan.collectWithSubqueries { case ref: CTERelationRef => ref.cteId }
     val counts = references.groupMapReduce(identity)(_ => 1)(_ + _)
-    val fullyConsumed = plan.collectWithSubqueries {
-      case aggregate: Aggregate if aggregate.groupingExpressions.isEmpty => unfilteredCte(aggregate.child)
-    }.flatten.toSet
+    val consumers = plan.collectWithSubqueries {
+      case agg: Aggregate if agg.groupingExpressions.isEmpty => unfilteredCte(agg.child, agg.references)
+    }.flatten.groupMap(_._1)(_._2)
 
     plan.transformUpWithSubqueries {
-      case cte: CTERelationDef if fullyConsumed(cte.id) && counts.getOrElse(cte.id, 0) > 1 && canShare(cte) =>
-        cte.withNewChildren(Seq(PreserveCte(cte.child)))
+      case cte: CTERelationDef if consumers.contains(cte.id) && counts.getOrElse(cte.id, 0) > 1 && canShare(cte) =>
+        val uses = consumers(cte.id)
+        if (uses.size == counts(cte.id) && canInlineGroupingSets(cte.child, uses)) {
+          cte
+        } else {
+          cte.withNewChildren(Seq(PreserveCte(freshGroupingOutputs(cte.child))))
+        }
     }
   }
 
+  // References to the same CTE can have different expression IDs. Compare columns by position.
   @tailrec
-  private def unfilteredCte(plan: LogicalPlan): Option[Long] = plan match {
-    case ref: CTERelationRef => Some(ref.cteId)
-    case alias: SubqueryAlias => unfilteredCte(alias.child)
-    case project: Project => unfilteredCte(project.child)
+  private def unfilteredCte(plan: LogicalPlan, required: AttributeSet): Option[(Long, Set[Int])] = plan match {
+    case ref: CTERelationRef =>
+      Some(ref.cteId -> ref.output.indices.filter(i => required.contains(ref.output(i))).toSet)
+    case alias: SubqueryAlias => unfilteredCte(alias.child, required)
+    case project: Project =>
+      val used = project.projectList.filter(expr => required.contains(expr.toAttribute))
+      unfilteredCte(project.child, AttributeSet(used.flatMap(_.references)))
     case _ => None
+  }
+
+  // Pruning different measures produces different partial aggregates and prevents exchange reuse.
+  @tailrec
+  private def canInlineGroupingSets(plan: LogicalPlan, uses: Seq[Set[Int]]): Boolean = plan match {
+    case alias: SubqueryAlias => canInlineGroupingSets(alias.child, uses)
+    case agg: Aggregate if agg.child.isInstanceOf[Expand] =>
+      val measures = agg.aggregateExpressions.zipWithIndex.collect {
+        case (expr, index) if expr.exists(_.isInstanceOf[AggregateExpression]) => index
+      }.toSet
+      uses.map(_ intersect measures).distinct.size == 1
+    case _ => false
+  }
+
+  // Give all consumers the same remapping in ReplaceCTERefWithRepartition. Otherwise only the
+  // first one keeps the original Expand output IDs and its exchange cannot be reused.
+  private def freshGroupingOutputs(plan: LogicalPlan): LogicalPlan = plan match {
+    case alias: SubqueryAlias => alias.withNewChildren(Seq(freshGroupingOutputs(alias.child)))
+    case agg: Aggregate if agg.child.isInstanceOf[Expand] =>
+      agg.copy(aggregateExpressions = agg.aggregateExpressions.map {
+        case alias: Alias => alias.newInstance()
+        case other => other
+      })
+    case _ => plan
   }
 
   private def canShare(cte: CTERelationDef): Boolean = {

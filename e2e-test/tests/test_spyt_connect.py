@@ -12,18 +12,27 @@ from functools import reduce
 from itertools import chain
 from types import SimpleNamespace
 import os
+import re
 import shlex
 import subprocess
 import time
 import pytest
+from pyspark.errors import IllegalArgumentException
 from pyspark.sql import SparkSession
 import pyspark.sql.connect.functions as f
 from pyspark.sql.types import IntegerType, Row, StringType, StructType
 from pyspark.sql.udtf import AnalyzeResult
 from spyt.types import UInt64Type
-from yt.wrapper import VanillaSpecBuilder
+from yt.wrapper import TablePath, VanillaSpecBuilder
 import yt.yson as yt_yson
-from utils import YSON_AS_VARIANT_CONF, upload_file
+from utils import (
+    KEY_PARTITIONING_SORTED_TABLES_CONF,
+    PLAN_OPTIMIZATION_CONF,
+    YSON_AS_VARIANT_CONF,
+    YT_DISTRIBUTED_READING_CONF,
+    YT_PARTITIONING_CONF,
+    upload_file,
+)
 
 
 @pytest.fixture
@@ -1027,6 +1036,67 @@ def test_base_request_inner_cluster(yt_client, spyt_cluster, spark_connect_sessi
     endpoint = start_connect_server_inner_cluster(yt_client, spyt_cluster.discovery_path)
     with spark_connect_session_factory(endpoint=endpoint) as spark:
         _test_base_request(spark)
+
+
+@pytest.mark.parametrize("distributed_reading", [False, True], ids=["optimized", "conflicting-settings"])
+def test_sorted_table_join(yt_client, tmp_dir, spark_connect_session_factory, capsys, distributed_reading):
+    keys = ["key1", "key2"]
+    schema = [{"name": key, "type": "int64", "sort_order": "ascending"} for key in keys]
+    schema.append({"name": "value", "type": "int64"})
+    left_path = f"{tmp_dir}/left"
+    right_path = f"{tmp_dir}/right"
+
+    # Use sorted inputs with overlapping composite keys and different chunk boundaries.
+    for path, start, chunk_size in [(left_path, 0, 6), (right_path, 3, 8)]:
+        yt_client.create("table", path, attributes={"schema": schema})
+        rows = [
+            {"key1": i // 4, "key2": i % 4, "value": -1 if path == right_path and i == 8 else i}
+            for i in range(start, start + 16)
+        ]
+        for offset in range(0, len(rows), chunk_size):
+            yt_client.write_table(TablePath(path, append=True), rows[offset : offset + chunk_size])
+        assert yt_client.get(f"{path}/@chunk_count") > 1
+
+    with spark_connect_session_factory() as spark:
+        spark.conf.set("spark.sql.adaptive.enabled", "false")
+        spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "-1")
+        spark.conf.set(PLAN_OPTIMIZATION_CONF, "true")
+        spark.conf.set(KEY_PARTITIONING_SORTED_TABLES_CONF, "true")
+        spark.conf.set(YT_DISTRIBUTED_READING_CONF, str(distributed_reading).lower())
+        spark.conf.set(YT_PARTITIONING_CONF, "false")
+        spark.conf.set("spark.sql.files.openCostInBytes", "0")
+
+        left = spark.read.option("readParallelism", 2).yt(left_path).alias("left")
+        right = spark.read.option("readParallelism", 3).yt(right_path).alias("right")
+        joined = left.join(right, keys, "inner").select(
+            *keys,
+            f.col("left.value").alias("left_value"),
+            f.col("right.value").alias("right_value"),
+        )
+
+        if distributed_reading:
+            with pytest.raises(
+                IllegalArgumentException,
+                match=(
+                    r"read\.planOptimization\.enabled and read\.ytDistributedReading\.enabled "
+                    r"cannot be both enabled simultaneously"
+                ),
+            ):
+                joined.explain()
+            return
+
+        expected = [(i // 4, i % 4, i, -1 if i == 8 else i) for i in range(3, 16)]
+        result = joined.withColumn("partition_id", f.spark_partition_id()).collect()
+        assert_items_equal([row[:-1] for row in result], expected)
+        # The two left splits and three right splits have three distinct internal boundaries.
+        assert len({row.partition_id for row in result}) == 4
+
+        capsys.readouterr()
+        joined.explain()
+        plan = capsys.readouterr().out
+        assert "SortMergeJoin" in plan, plan
+        assert plan.count("FakeHashExchange") == 2, plan
+        assert not re.search(r"\b(?:Sort|Exchange)\b", plan), plan
 
 
 def test_custom_types(yt_client, tmp_dir, spark_connect_session_factory):

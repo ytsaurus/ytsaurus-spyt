@@ -26,6 +26,10 @@ SPARK_CONF = DEFAULT_SPARK_CONF | {
     "spark.ytsaurus.executor.maxFailures": 2,
 } | DRIVER_CLIENT_CONF
 
+PLAN_OPTIMIZATION_CONF = "spark.ytsaurus.read.planOptimization.enabled"
+KEY_PARTITIONING_SORTED_TABLES_CONF = "spark.ytsaurus.read.keyPartitioningSortedTables.enabled"
+YT_DISTRIBUTED_READING_CONF = "spark.ytsaurus.read.ytDistributedReading.enabled"
+YT_PARTITIONING_CONF = "spark.ytsaurus.read.ytPartitioning.enabled"
 YSON_AS_VARIANT_CONF = "spark.ytsaurus.read.ysonAsVariant.enabled"
 SPARK_HAS_VARIANT = check_spark_version(greater_than_or_equal="4.0.0")
 

@@ -4,8 +4,6 @@ import org.apache.hadoop.fs.{FileStatus, Path}
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.catalog.YTsaurusExternalCatalog
-import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
-import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.datasources.{PartitionDirectory, PartitionedFile}
 import org.apache.spark.sql.v2.YtFilePartition
 import org.apache.spark.sql.yt.YtSourceScanExec
@@ -32,8 +30,14 @@ class YTsaurusStorageSupport extends StorageSupport {
     YtFilePartition.maxSplitBytes(sparkSession, selectedPartitions, ytSourceScanExec.maybeReadParallelism)
   }
 
-  override def createExtraOptimizations(spark: SparkSession): Seq[Rule[LogicalPlan]] = {
-    Seq(new YtSortedTableMarkerRule(spark))
+  override def registerExtraOptimizations(spark: SparkSession): Unit = {
+    val experimental = spark.experimental
+    experimental.synchronized {
+      val rules = experimental.extraOptimizations
+      if (!rules.exists(_.isInstanceOf[YtSortedTableMarkerRule])) {
+        experimental.extraOptimizations = rules :+ new YtSortedTableMarkerRule(spark)
+      }
+    }
   }
 
   override val ytsaurusExternalCatalogName: String = classOf[YTsaurusExternalCatalog].getCanonicalName

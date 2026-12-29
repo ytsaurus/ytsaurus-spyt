@@ -10,7 +10,7 @@ class SparkSessionBuilderDecorators {
   @DecoratedMethod
   def getOrCreate(): SparkSession = {
     val spark = __getOrCreate()
-    spark.experimental.extraOptimizations ++= StorageSupport.instance.createExtraOptimizations(spark)
+    StorageSupport.instance.registerExtraOptimizations(spark)
     spark
   }
 

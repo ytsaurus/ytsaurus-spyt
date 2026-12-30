@@ -40,6 +40,14 @@ class YtBucketIntersectionTest extends AnyFlatSpec with Matchers {
     YtHashBucketing.clipToBounds(filters, bounds) shouldEqual SegmentSet("date", points.head, points(2), points.last)
   }
 
+  it should "include a UInt64 bucket on either closed Long boundary" in {
+    val range = SegmentSet(HASH_KEY, Segment(RealValue(1L), RealValue(2L)))
+    val matching = (0L to 3L).flatMap { index =>
+      YtHashBucketing.intersectBucket(range, HASH_KEY, bucket(index)).map.get(HASH_KEY)
+    }
+    matching shouldEqual Seq(bucket(1), bucket(2))
+  }
+
   it should "reuse normalized segments for unaffected columns" in {
     val filters = SegmentSet.intercept(SegmentSet("item", Segment(RealValue(3L)), Segment(RealValue(5L))))
     val actual = YtHashBucketing.intersectBucket(filters, HASH_KEY, bucket(1))

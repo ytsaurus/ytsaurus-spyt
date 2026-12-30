@@ -9,7 +9,7 @@ import org.apache.spark.sql.types.{StructField, StructType}
 import org.slf4j.LoggerFactory
 
 import tech.ytsaurus.core.cypress.Range
-import tech.ytsaurus.spyt.common.utils.{AbstractSegment, PInfinity, Point, RealValue, Segment, SegmentSet, TuplePoint}
+import tech.ytsaurus.spyt.common.utils.{PInfinity, Point, RealValue, Segment, SegmentSet, TuplePoint}
 import tech.ytsaurus.spyt.format.{YtInputSplit, YtPartitionedFileDelegate}
 import tech.ytsaurus.spyt.format.YtPartitionedFileDelegate.emptyInternalRow
 import tech.ytsaurus.spyt.format.bucketing.{HashFunctionParser, YtBucketingCatalog}
@@ -243,7 +243,8 @@ object YtHashBucketing {
     bucket: Segment.Segment): SegmentSet = {
     val point = Seq(bucket)
     val hashIntersection = Option(normalizedFilters.map.get(hashKey)).fold(point) { segments =>
-      AbstractSegment.intercept(Seq(segments, point))
+      // Long filter bounds and UInt64 bucket keys can compare equal without being equal as map keys.
+      if (segments.exists(s => s.left <= bucket.left && bucket.left <= s.right)) point else Seq.empty
     }
     val result = new HashMap[String, Seq[Segment.Segment]](normalizedFilters.map)
     result.put(hashKey, hashIntersection)

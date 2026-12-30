@@ -144,7 +144,6 @@ def main(raw_args=None):
                             enable_mtn=args.enable_mtn,
                             enable_yt_metrics=args.enable_yt_metrics,
                             enable_monium_logs_export=args.enable_monium_logs_export,
-                            enable_tcp_proxy=args.enable_tcp_proxy,
                             enable_task_proxy=args.enable_task_proxy,
                             enable_squashfs=args.enable_squashfs
                         ),
@@ -167,8 +166,6 @@ def main(raw_args=None):
                         autoscaler_slot_increment_step=args.autoscaler_slot_increment_step,
                         rpc_job_proxy=args.rpc_job_proxy,
                         rpc_job_proxy_thread_pool_size=args.rpc_job_proxy_thread_pool_size,
-                        tcp_proxy_range_start=args.tcp_proxy_range_start,
-                        tcp_proxy_range_size=args.tcp_proxy_range_size,
                         enable_stderr_table=args.enable_stderr_table,
                         group_id=args.group_id,
                         worker_gpu_limit=args.worker_gpu_limit,

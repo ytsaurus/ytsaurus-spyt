@@ -70,8 +70,6 @@ class CommonComponentConfig():
     rpc_job_proxy: bool = False
     rpc_job_proxy_thread_pool_size: int = 4
     enable_ytsaurus_shuffle: bool = False
-    tcp_proxy_range_start: int = 30000
-    tcp_proxy_range_size: int = 100
     enable_stderr_table: bool = False
     alias_prefix: str = ""
     spark_discovery: SparkDiscovery = None
@@ -485,7 +483,6 @@ def build_spark_operation_spec(config: dict, client: YtClient,
     environment["SPYT_CLUSTER_VERSION"] = config["cluster_version"]
     environment["SPARK_YT_IPV6_PREFERENCE_ENABLED"] = \
         str(common_config.enablers.enable_preference_ipv6)  # COMPAT(alex-shishkin)
-    environment["SPARK_YT_TCP_PROXY_ENABLED"] = str(common_config.enablers.enable_tcp_proxy)
     environment["SPARK_YT_PROFILING_ENABLED"] = str(common_config.enablers.enable_profiling)
     environment["SPARK_YT_RPC_JOB_PROXY_ENABLED"] = str(common_config.rpc_job_proxy)
     _configure_monium(common_config, spark_conf_common, operation_spec, environment)
@@ -506,10 +503,6 @@ def build_spark_operation_spec(config: dict, client: YtClient,
             operation_spec["annotations"]["task_proxy"]["tasks_info"]["history"] = {
                 "ui": {"protocol": "http", "port_index": 0}
             }
-
-    if common_config.enablers.enable_tcp_proxy:
-        environment["SPARK_YT_TCP_PROXY_RANGE_START"] = str(common_config.tcp_proxy_range_start)
-        environment["SPARK_YT_TCP_PROXY_RANGE_SIZE"] = str(common_config.tcp_proxy_range_size)
 
     file_paths, layer_paths = _create_file_and_layer_paths(config,
                                                            common_config.enablers.enable_squashfs,

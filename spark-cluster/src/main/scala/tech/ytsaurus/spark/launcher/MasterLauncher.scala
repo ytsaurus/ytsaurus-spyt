@@ -5,12 +5,9 @@ import org.slf4j.LoggerFactory
 import tech.ytsaurus.spark.launcher.AdditionalMetricsSender.startAdditionalMetricsSenderIfDefined
 import tech.ytsaurus.spark.metrics.AdditionalMetrics
 import tech.ytsaurus.spyt.args.Args
-import tech.ytsaurus.spyt.wrapper.TcpProxyService
-import tech.ytsaurus.spyt.wrapper.TcpProxyService.updateTcpAddress
 import tech.ytsaurus.spyt.wrapper.client.YtClientConfiguration
-import tech.ytsaurus.spyt.wrapper.discovery.{Address, SparkConfYsonable}
+import tech.ytsaurus.spyt.wrapper.discovery.SparkConfYsonable
 
-import java.net.URI
 import java.time.Duration
 
 object MasterLauncher extends App
@@ -32,20 +29,10 @@ object MasterLauncher extends App
     val masterGroupId = groupId.map(getFullGroupId)
     withCompoundDiscovery(masterGroupId, masterGroupId, Some(baseDiscoveryPath), Some(yt)) { discoveryService =>
       log.info("Used discovery service: " + discoveryService.toString)
-      val tcpRouter = TcpProxyService().register("HOST", "WEBUI", "REST", "WRAPPER")(yt)
-      val reverseProxyUrl = tcpRouter.map(x => "http://" + x.getExternalAddress("WEBUI").toString)
-      withService(startMaster(reverseProxyUrl)) { master =>
+      withService(startMaster()) { master =>
         master.waitAndThrowIfNotAlive(Duration.ofMinutes(5))
 
-        val masterAddress = tcpRouter.map { router =>
-          val webUi = router.getExternalAddress("WEBUI")
-          Address(
-            router.getExternalAddress("HOST"),
-            webUi,
-            URI.create(s"http://$webUi"),
-            router.getExternalAddress("REST")
-          )
-        }.getOrElse(master.masterAddress)
+        val masterAddress = master.masterAddress
         log.info("Register master")
         discoveryService.registerMaster(
           operationId,
@@ -54,12 +41,6 @@ object MasterLauncher extends App
           SparkConfYsonable(sparkSystemProperties)
         )
         log.info("Master registered")
-        tcpRouter.foreach { router =>
-          updateTcpAddress(master.masterAddress.hostAndPort.toString, router.getPort("HOST"))(yt)
-          updateTcpAddress(master.masterAddress.webUiHostAndPort.toString, router.getPort("WEBUI"))(yt)
-          updateTcpAddress(master.masterAddress.restHostAndPort.toString, router.getPort("REST"))(yt)
-          log.info("Tcp proxy port addresses updated")
-        }
 
         publishWebUi(yt, "Master Web UI", masterAddress.webUiUri.toString)
 

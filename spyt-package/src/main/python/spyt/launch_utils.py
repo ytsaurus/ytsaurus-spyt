@@ -35,11 +35,7 @@ def add_default_launch_options(parser):
     add_parser_group(parser, '--enable-tmpfs', '--disable-tmpfs', 'enable_tmpfs', False)
     add_parser_group(parser, '--enable-stderr-table', '--disable-stderr-table', 'enable_stderr_table', False)
 
-    add_parser_group(parser, '--enable-tcp-proxy', '--disable-tcp-proxy', 'enable_tcp_proxy',
-                     default_enablers.enable_tcp_proxy)
     add_parser_group(parser, '--enable-task-proxy', '--disable-task-proxy', 'enable_task_proxy', None)
-    parser.add_argument('--tcp-proxy-range-start', required=False, default=30000, type=int)
-    parser.add_argument('--tcp-proxy-range-size', required=False, default=100, type=int)
 
     add_parser_group(parser, '--enable-rpc-job-proxy', '--disable-rpc-job-proxy', 'rpc_job_proxy', True)
     parser.add_argument("--rpc-job-proxy-thread-pool-size", required=False, default=4, type=int)

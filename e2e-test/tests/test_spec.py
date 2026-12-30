@@ -1,3 +1,5 @@
+from inspect import signature
+
 import pytest
 
 import spyt.spec as spyt_spec
@@ -9,12 +11,34 @@ from spyt.spec import (
     SparkDefaultArguments, build_worker_spec, build_spark_operation_spec, build_spark_connect_server_spec,
     _create_file_and_layer_paths,
 )
+from spyt.standalone import start_history_server, start_spark_cluster
 from spyt.utils import SparkDiscovery, format_memory, parse_bool, parse_memory
 from yt.wrapper.common import update
 from yt.wrapper.spec_builders import VanillaSpecBuilder
 
 SHUFFLE_ENABLED_CONF = "spark.ytsaurus.shuffle.enabled"
 RPC_JOB_PROXY_ENABLED_CONF = "spark.ytsaurus.rpc.job.proxy.enabled"
+
+
+@pytest.mark.parametrize("squashfs_args, expected_squashfs", [((), False), ((True,), True)])
+def test_enablers_preserve_legacy_positional_arguments(squashfs_args, expected_squashfs):
+    enablers = SpytEnablers(False, True, False, True, False, True, False, True, *squashfs_args)
+    assert enablers.enable_task_proxy is True
+    assert enablers.enable_squashfs is expected_squashfs
+
+
+def test_enablers_accept_legacy_tcp_proxy_keyword():
+    enablers = SpytEnablers(enable_tcp_proxy=True)
+    assert enablers.enable_task_proxy is None
+    assert enablers.enable_squashfs is False
+
+
+@pytest.mark.parametrize("launcher, preceding_args", [(start_history_server, 20), (start_spark_cluster, 54)])
+def test_launchers_preserve_legacy_positional_arguments(launcher, preceding_args):
+    args = signature(launcher).bind(*([None] * preceding_args), 31000, 25, True).arguments
+    assert args["tcp_proxy_range_start"] == 31000
+    assert args["tcp_proxy_range_size"] == 25
+    assert args["enable_stderr_table"] is True
 
 
 def test_parse_memory():

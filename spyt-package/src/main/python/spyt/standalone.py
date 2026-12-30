@@ -309,6 +309,10 @@ def start_history_server(operation_title=None, operation_alias=None, discovery_p
                          rpc_job_proxy_thread_pool_size=4, tcp_proxy_range_start=30000,
                          tcp_proxy_range_size=100, enable_stderr_table=False, cluster_java_home=None,
                          docker_image: Optional[str] = None):
+    """Start a Spark history server.
+
+    The deprecated tcp_proxy_range_start and tcp_proxy_range_size arguments are ignored.
+    """
     enablers = enablers or SpytEnablers()
 
     spark_discovery = SparkDiscovery(discovery_path=discovery_path)
@@ -331,8 +335,8 @@ def start_history_server(operation_title=None, operation_alias=None, discovery_p
 
     common_config = CommonComponentConfig(
         operation_title, operation_alias, pool, enable_tmpfs, network_project, enablers, preemption_mode,
-        cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, False, tcp_proxy_range_start,
-        tcp_proxy_range_size, enable_stderr_table, "shs", spark_discovery, None, cluster_java_home,
+        cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, False, enable_stderr_table,
+        "shs", spark_discovery, None, cluster_java_home,
         docker_image=docker_image, task_proxy_base_url=task_proxy_base_url
     )
     hs_config = HistoryServerConfig(
@@ -438,8 +442,8 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
     :param autoscaler_slot_increment_step: autoscaler workers increment step
     :param rpc_job_proxy: using RPC proxy in job proxy
     :param rpc_job_proxy_thread_pool_size: RPC proxy thread pool size
-    :param tcp_proxy_range_start: start port of TCP proxy allocation range
-    :param tcp_proxy_range_size: size of TCP proxy allocation range
+    :param tcp_proxy_range_start: deprecated and ignored
+    :param tcp_proxy_range_size: deprecated and ignored
     :param enable_stderr_table: enables writing YT operation logs to stderr table
     :param group_id: discovery group id
     :param worker_gpu_limit: number of gpu for each worker
@@ -546,7 +550,7 @@ def start_spark_cluster(worker_cores, worker_memory, worker_num, worker_cores_ov
     common_config = CommonComponentConfig(
         operation_title, operation_alias, pool, enable_tmpfs, network_project, enablers, preemption_mode,
         cluster_log_level, rpc_job_proxy, rpc_job_proxy_thread_pool_size, enable_ytsaurus_shuffle,
-        tcp_proxy_range_start, tcp_proxy_range_size, enable_stderr_table, "spark", spark_discovery, group_id,
+        enable_stderr_table, "spark", spark_discovery, group_id,
         cluster_java_home, tvm_secret, extra_file_paths=extra_file_paths,
         docker_image=docker_image, task_proxy_base_url=task_proxy_base_url
     )

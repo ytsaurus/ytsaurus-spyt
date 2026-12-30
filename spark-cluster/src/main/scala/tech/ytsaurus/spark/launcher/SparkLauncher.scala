@@ -97,11 +97,9 @@ trait SparkLauncher {
     }
   }
 
-  def startMaster(reverseProxyUrl: Option[String]): MasterService = {
+  def startMaster(): MasterService = {
     log.info("Start Spark master")
     val config = SparkDaemonConfig.fromProperties("master", "512M")
-    reverseProxyUrl.foreach(url => log.info(f"Reverse proxy url is $url"))
-    val reverseProxyUrlProp = reverseProxyUrl.map(url => f"-Dspark.ui.reverseProxyUrl=$url")
     val positionalArgs = ArrayBuffer[String]()
     injectYTEnvPortsToArgs(positionalArgs)
     val thread = runSparkThread(
@@ -109,7 +107,7 @@ trait SparkLauncher {
       config.memory,
       positionalArgs = positionalArgs.toSeq,
       namedArgs = Map("host" -> ytHostnameOrIpAddress),
-      systemProperties = commonJavaOpts ++ reverseProxyUrlProp.toSeq
+      systemProperties = commonJavaOpts
     )
     val address = readAddressOrDie("master", config.startTimeout, thread)
     MasterService("Master", address, thread)

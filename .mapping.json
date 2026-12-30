@@ -835,7 +835,6 @@
   "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/HostAndPort.scala":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/HostAndPort.scala",
   "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/logger/YtLogger.scala":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/logger/YtLogger.scala",
   "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/LogLazy.scala":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/LogLazy.scala",
-  "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/TcpProxyService.scala":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/TcpProxyService.scala",
   "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/TryWithResourcesJava.java":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/TryWithResourcesJava.java",
   "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/Utils.scala":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/Utils.scala",
   "yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/YtJavaConverters.scala":"yt/spark/spark-over-yt/yt-wrapper/src/main/scala/tech/ytsaurus/spyt/wrapper/YtJavaConverters.scala",

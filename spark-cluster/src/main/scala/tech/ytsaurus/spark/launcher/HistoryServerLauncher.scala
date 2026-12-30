@@ -2,8 +2,6 @@ package tech.ytsaurus.spark.launcher
 
 import org.slf4j.LoggerFactory
 import tech.ytsaurus.spyt.args.Args
-import tech.ytsaurus.spyt.wrapper.TcpProxyService
-import tech.ytsaurus.spyt.wrapper.TcpProxyService.updateTcpAddress
 import tech.ytsaurus.spyt.wrapper.client.YtClientConfiguration
 
 
@@ -19,19 +17,9 @@ object HistoryServerLauncher extends App with VanillaLauncher with SparkLauncher
 
   withYtClient(ytConfig) { yt =>
     withCypressDiscovery(baseDiscoveryPath, yt) { cypressDiscovery =>
-      val tcpRouter = TcpProxyService().register("SHS")(yt)
-
       withService(startHistoryServer(logPath, memory)) { historyServer =>
-        val historyServerAddress =
-          tcpRouter.map(_.getExternalAddress("SHS")).getOrElse(historyServer.address)
-
-        cypressDiscovery.registerSHS(historyServerAddress)
-        tcpRouter.foreach { router =>
-          updateTcpAddress(historyServer.address.toString, router.getPort("SHS"))(yt)
-          log.info("Tcp proxy port addresses updated")
-        }
-
-        val historyWebUiUrl = s"${historyServer.webUiUrl.getScheme}://$historyServerAddress"
+        cypressDiscovery.registerSHS(historyServer.address)
+        val historyWebUiUrl = s"${historyServer.webUiUrl.getScheme}://${historyServer.address}"
         publishWebUi(yt, "History Web UI", historyWebUiUrl)
 
         checkPeriodically(historyServer.isAlive(processCheckRetries))

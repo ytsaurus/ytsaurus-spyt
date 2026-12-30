@@ -10,9 +10,7 @@ import org.apache.spark.scheduler.cluster.{CoarseGrainedSchedulerBackend, Schedu
 import org.apache.spark.scheduler.cluster.ytsaurus.YTsaurusOperationManager._
 import org.apache.spark.scheduler.{ExecutorDecommissionInfo, TaskSchedulerImpl}
 import org.apache.spark.util.Utils
-import tech.ytsaurus.client.CompoundClient
 import tech.ytsaurus.core.GUID
-import tech.ytsaurus.spyt.wrapper.TcpProxyService
 
 import java.util.concurrent.{Executors, ScheduledExecutorService, TimeUnit}
 import scala.concurrent.Future
@@ -38,22 +36,6 @@ private[spark] class YTsaurusSchedulerBackend (
     val webUiUrl = if (sc.conf.contains(TASK_PROXY_BASE_DOMAIN)) {
       val domain = sc.conf.get(TASK_PROXY_BASE_DOMAIN)
       s"https://$domain${driverTaskProxyPath(sc.conf, ytOperationId)}/jobs/"
-    } else if (sc.conf.get(TCP_PROXY_ENABLED)) {
-      implicit val ytClient: CompoundClient = operationManager.ytClient
-      val tcpRouterOpt = TcpProxyService(
-        sc.conf.get(TCP_PROXY_ENABLED),
-        sc.conf.get(TCP_PROXY_RANGE_START),
-        sc.conf.get(TCP_PROXY_RANGE_SIZE)
-      ).register("DRIVER")
-
-      tcpRouterOpt.foreach { tcpRouter =>
-        val address = internalWebUiUrl.replace("http://", "").replace("https://", "")
-        TcpProxyService.updateTcpAddress(address, tcpRouter.getPort("DRIVER"))
-      }
-
-      tcpRouterOpt.map { tcpRouter =>
-        "http://" + tcpRouter.getExternalAddress("DRIVER").toString
-      }.get
     } else {
       internalWebUiUrl
     }

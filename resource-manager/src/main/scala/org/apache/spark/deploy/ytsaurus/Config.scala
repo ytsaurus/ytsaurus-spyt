@@ -117,21 +117,6 @@ object Config {
     .stringConf
     .createOptional
 
-  val TCP_PROXY_ENABLED = ConfigBuilder("spark.ytsaurus.tcp.proxy.enabled")
-    .version("2.1.0")
-    .booleanConf
-    .createWithDefault(false)
-
-  val TCP_PROXY_RANGE_START = ConfigBuilder("spark.ytsaurus.tcp.proxy.range.start")
-    .version("2.1.0")
-    .intConf
-    .createWithDefault(30000)
-
-  val TCP_PROXY_RANGE_SIZE = ConfigBuilder("spark.ytsaurus.tcp.proxy.range.size")
-    .version("2.1.0")
-    .intConf
-    .createWithDefault(1000)
-
   val YTSAURUS_CUDA_VERSION = ConfigBuilder("spark.ytsaurus.cuda.version")
     .version("2.1.0")
     .stringConf

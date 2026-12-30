@@ -111,7 +111,7 @@ class YtBucketIntersectionTest extends AnyFlatSpec with Matchers {
       val config = FilterPushdownConfig(enabled = true, unionEnabled = true,
         mergeAdjacentEnabled = merge, ytPathCountLimit = limit)
       val normalized = SegmentSet.intercept(filters)
-      val prepared = YtInputSplit.prepareBucketFilters(normalized, HASH_KEY, config)
+      val prepared = YtInputSplit.prepareBucketFilters(normalized, HASH_KEY, keys, config)
       for (index <- 0L to 2L) {
         val point = RealValue(UInt64Long(index))
         val lower = PivotKeysConverter.toRangeLimit(TuplePoint(Seq(point)))

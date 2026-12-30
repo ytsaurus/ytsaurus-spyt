@@ -42,6 +42,10 @@ object Segment {
     AbstractSegment.unionNeighbourSegments(segments, isAdjacent)
   }
 
+  private[spyt] def covering(segments: Seq[Segment]): Segment = {
+    Segment(segments.map(_.left).min, segments.map(_.right).max)
+  }
+
   private[utils] def segmentToFilter(varName: String, segment: Segment): Option[Filter] = segment match {
     case Segment(MInfinity(), PInfinity()) => None
     case Segment(MInfinity(), rv: RealValue[_]) => Some(LessThanOrEqual(varName, rv.canonicalValue))
@@ -55,6 +59,19 @@ object Segment {
 case class SegmentSet(map: JMap[String, Seq[Segment]]) {
   def mergeAdjacentSegments: SegmentSet = {
     SegmentSet(CollectionUtils.mapValues(map, (segments: Seq[Segment]) => Segment.mergeAdjacent(segments)))
+  }
+
+  private[spyt] def mergeAdjacentKeySegments(keys: Seq[Option[String]]): (SegmentSet, Vector[String]) = {
+    // A missing key or a merged full-domain segment makes later keys ineffective.
+    val prefix = keys.iterator.takeWhile(_.exists(map.containsKey)).flatten
+      .map(key => key -> Segment.mergeAdjacent(map.get(key)))
+      .takeWhile { case (_, segments) => segments != Seq(Segment.full) }
+      .toVector
+    (SegmentSet(prefix.toMap.asJava), prefix.map(_._1))
+  }
+
+  private[spyt] def covering: List[(String, Segment)] = {
+    map.asScala.iterator.map { case (key, segments) => key -> Segment.covering(segments) }.toList
   }
 
   def simplifySegments: SegmentSet = {

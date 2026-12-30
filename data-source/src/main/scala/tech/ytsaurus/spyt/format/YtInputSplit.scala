@@ -74,9 +74,14 @@ case class YtInputSplit(file: YtPartitionedFile, schema: StructType,
 object YtInputSplit {
   @transient private val log = LoggerFactory.getLogger(getClass)
 
-  private[format] final class SegmentSummary(segments: Seq[Segment]) {
+  private[format] final class SegmentSummary(
+    segments: Seq[Segment],
+    val original: Option[Seq[Segment]] = None,
+    val suffixCount: Long = 1L) {
+
     val size: Int = segments.size
-    lazy val covering: Segment = Segment(segments.map(_.left).min, segments.map(_.right).max)
+    val originalSize: Int = original.fold(size)(_.size)
+    lazy val covering: Segment = Segment.covering(segments)
   }
 
   // Reused only while building one set of buckets; the hash filter still changes per bucket.
@@ -84,16 +89,22 @@ object YtInputSplit {
     val filters: SegmentSet,
     private[format] val summaries: Map[String, SegmentSummary])
 
-  def prepareBucketFilters(filters: SegmentSet, hashKey: String,
+  def prepareBucketFilters(
+    filters: SegmentSet,
+    hashKey: String,
+    keys: Seq[Option[String]],
     config: FilterPushdownConfig): PreparedBucketFilters = {
     val otherColumns = filters.map.asScala.toMap - hashKey
     val otherFilters = SegmentSet(otherColumns.asJava)
-    val normalized = if (config.mergeAdjacentEnabled) otherFilters.mergeAdjacentSegments else otherFilters
+    val (normalized, summaries) = if (config.mergeAdjacentEnabled && !otherColumns.values.exists(_.isEmpty)) {
+      // Each bucket fixes the hash key to one point before ranges are built.
+      val otherKeys = keys.dropWhile(_.contains(hashKey))
+      prepareKeySegments(otherFilters, otherKeys, unionOnOverflow = false)
+    } else {
+      (otherFilters, otherColumns.iterator.map { case (key, segments) => key -> new SegmentSummary(segments) }.toMap)
+    }
     val combined = new java.util.HashMap[String, Seq[Segment]](normalized.map)
     Option(filters.map.get(hashKey)).foreach(segments => combined.put(hashKey, segments))
-    val summaries = normalized.map.asScala.iterator.map { case (name, segments) =>
-      name -> new SegmentSummary(segments)
-    }.toMap
     new PreparedBucketFilters(SegmentSet(combined), summaries)
   }
 
@@ -167,14 +178,33 @@ object YtInputSplit {
     if (pushedFilters.map.values().asScala.exists(_.isEmpty)) {
       Nil
     } else {
-      val filters = if (filterPushdownConfig.mergeAdjacentEnabled) {
-        pushedFilters.mergeAdjacentSegments
+      val (filters, summaries) = if (filterPushdownConfig.mergeAdjacentEnabled) {
+        prepareKeySegments(pushedFilters, keys, unionOnOverflow = single)
       } else {
-        pushedFilters
+        (pushedFilters, Map.empty[String, SegmentSummary])
       }
-      criteriaForSegments(filters, keys, filterPushdownConfig, fromPlanning, tablePath, Map.empty,
-        unionOnOverflow = single)
+      criteriaForSegments(filters, keys, filterPushdownConfig, fromPlanning, tablePath, summaries, single)
     }
+  }
+
+  private def prepareKeySegments(
+    filters: SegmentSet,
+    keys: Seq[Option[String]],
+    unionOnOverflow: Boolean): (SegmentSet, Map[String, SegmentSummary]) = {
+    val (mergedFilters, prefix) = filters.mergeAdjacentKeySegments(keys)
+    val summaries = Map.newBuilder[String, SegmentSummary]
+    var suffixCount = 1L
+    prefix.reverseIterator.foreach { key =>
+      val merged = mergedFilters.map.get(key)
+      val original = if (key == prefix.last) None else Some(filters.map.get(key))
+      // Only point prefixes can keep suffix ranges disjoint after merging.
+      val reserved = if (unionOnOverflow || merged.exists(s => s.left == s.right)) suffixCount else 1L
+      val summary = new SegmentSummary(merged, original, reserved)
+      summaries += key -> summary
+      // Reserve the merged suffix. Counts above any Int limit are equivalent.
+      suffixCount = math.min(Int.MaxValue + 1L, summary.size * suffixCount)
+    }
+    (mergedFilters, summaries.result())
   }
 
   private def criteriaForSegments(
@@ -262,27 +292,45 @@ object YtInputSplit {
     result: List[List[(String, Segment)]] = List(Nil))
     (implicit ytLog: YtLogger = YtLogger.noop): List[List[(String, Segment)]] = {
     keys match {
+      case _ if result.isEmpty => Nil
       case headKey :: tailKeys =>
         if (filterSegments.map.containsKey(headKey)) {
-          val segments = filterSegments.map.get(headKey)
-          val summary = summaries.get(headKey)
-          val segmentCount = summary.fold(segments.size)(_.size)
-          if (segmentCount.toLong * result.size > pathCountLimit) {
+          val merged = filterSegments.map.get(headKey)
+          val summary = summaries.getOrElse(headKey, new SegmentSummary(merged))
+          val remaining = pathCountLimit / result.size
+          val segmentCount = summary.size
+          if (segmentCount > remaining) {
             if (unionOnOverflow) {
-              val covering = filterSegments.map.asScala.iterator.map { case (key, keySegments) =>
-                key -> new SegmentSummary(keySegments).covering
-              }.toList
-              List(covering)
+              List(filterSegments.covering)
             } else {
               logPushdownLimitExceeded(tablePath, headKey, tailKeys, segmentCount, result, pathCountLimit,
                 fromPlanning)
               ytLog.debug(s"YtInputSplit got more than ${pathCountLimit} segments and stopped")
-              val covering = summary.getOrElse(new SegmentSummary(segments)).covering
-              result.map(res => ((headKey, covering) +: res).reverse)
+              val covering = summary.covering
+              val suffix = if (summary.original.isDefined) {
+                tailKeys.flatMap(key => summaries.get(key).map(s => key -> s.covering))
+              } else {
+                Nil
+              }
+              result.map(res => ((headKey, covering) +: res).reverse ::: suffix)
             }
           } else {
-            recursiveGetFilterSegmentsImpl(filterSegments, tailKeys, pathCountLimit, fromPlanning, tablePath,
-              summaries, unionOnOverflow, result.flatMap(res => segments.map((headKey, _) +: res)))
+            // Keep the prefix exact if even merging it forces the next varying key into one covering range.
+            val isSuffixCoveringRequired = !unionOnOverflow && summary.originalSize > segmentCount &&
+              tailKeys.iterator.flatMap(summaries.get).find(_.originalSize > 1)
+                .exists(_.size.toLong * segmentCount > remaining)
+            val reserved = if (isSuffixCoveringRequired) 1L else summary.suffixCount
+            val hasBudgetForOriginal = summary.originalSize * reserved <= remaining
+            val segments = if (hasBudgetForOriginal) summary.original.getOrElse(merged) else merged
+            recursiveGetFilterSegmentsImpl(
+              filterSegments,
+              tailKeys,
+              pathCountLimit,
+              fromPlanning,
+              tablePath,
+              summaries,
+              unionOnOverflow,
+              result.flatMap(res => segments.map((headKey, _) +: res)))
           }
         } else {
           recursiveGetFilterSegmentsImpl(filterSegments, tailKeys, pathCountLimit, fromPlanning, tablePath,

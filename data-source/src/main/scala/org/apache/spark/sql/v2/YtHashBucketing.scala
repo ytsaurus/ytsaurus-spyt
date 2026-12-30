@@ -70,7 +70,7 @@ final class YtHashBucketing private (
     val pushdownEnabled = config.enabled && !filters.map.isEmpty
     val emptyScan = pushdownEnabled && filters.map.values().asScala.exists(_.isEmpty)
     val prepared = if (pushdownEnabled && !emptyScan) {
-      Some(YtInputSplit.prepareBucketFilters(filters, hashKey, config))
+      Some(YtInputSplit.prepareBucketFilters(filters, hashKey, keys, config))
     } else {
       None
     }

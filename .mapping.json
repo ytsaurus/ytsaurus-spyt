@@ -308,6 +308,7 @@
   "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtFileFormatTest.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtFileFormatTest.scala",
   "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtFilesTest.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtFilesTest.scala",
   "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInferSchemaTest.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInferSchemaTest.scala",
+  "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInputSplitCriteriaTest.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInputSplitCriteriaTest.scala",
   "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInputSplitTest.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInputSplitTest.scala",
   "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInputSplitTestBase.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtInputSplitTestBase.scala",
   "data-source/src/test/scala/tech/ytsaurus/spyt/format/YtOutputCommitProtocolTest.scala":"yt/spark/spark-over-yt/data-source/src/test/scala/tech/ytsaurus/spyt/format/YtOutputCommitProtocolTest.scala",

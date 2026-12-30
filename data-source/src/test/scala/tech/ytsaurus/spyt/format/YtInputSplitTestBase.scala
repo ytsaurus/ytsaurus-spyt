@@ -72,8 +72,8 @@ abstract class YtInputSplitTestBase extends AnyFlatSpec with Matchers with Local
       countWithMergeAdjacent(enabled = true, filter) shouldBe countWithMergeAdjacent(enabled = false, filter)
     }
 
-    scannedRowsWithMergeAdjacent(enabled = true, prefixKeyFilter) should
-      be > scannedRowsWithMergeAdjacent(enabled = false, prefixKeyFilter)
+    scannedRowsWithMergeAdjacent(enabled = true, prefixKeyFilter) shouldBe 3L
+    scannedRowsWithMergeAdjacent(enabled = false, prefixKeyFilter) shouldBe 3L
   }
 
   private def readTestTable: DataFrame = spark.read.option("enable_inconsistent_read", "true").yt(tmpPath)
